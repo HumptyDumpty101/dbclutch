@@ -3,8 +3,10 @@
 The workflow accepts a full approved SHA-256 from the canonical repository's `main` branch. It checks native Git on macOS 15 arm64, macOS 15 x64, and Windows Server 2025 x64. Select **Also run the four priority package probes** to run these jobs after all checkout checks pass.
 
 - Intel macOS builds `mysql` and `mysqldump` from Oracle MySQL 8.4.13.1 source. The probe checks the detached signature and the MacPorts-published SHA-256.
-- Windows x64 verifies the Oracle 8.4.13.1 ZIP signature and vendor MD5, then records a SHA-256. The probe stages the two clients and the private PE import closure, resolves host imports against System32 or Windows API sets, then runs both versions from the relocated directory.
+- Windows x64 verifies the Oracle 8.4.13.1 ZIP signature using an isolated keyring containing the pinned Oracle primary key. It checks the vendor MD5 and records a SHA-256. The probe stages the two clients and the private PE import closure, resolves host imports against System32 or Windows API sets, then runs both versions from the relocated directory.
 - Each macOS architecture builds `mariadb` and `mariadb-dump` from the Foundation's SHA-256-pinned 11.4.14 source. The probe uses its bundled zlib and readline and pins the external OpenSSL, PCRE2, and fmt inputs. The Oracle source probe uses the same OpenSSL pin with its bundled zlib, editline, LZ4, and Zstd.
+
+After verifying the MariaDB source archive, `patch_mariadb_readline` in `probe.py` makes `client/mysql.cc` select its headers according to the configured line-editing library. The probe records the original and patched file hashes. Keep the pinned archive and this patch recipe with any matching-source review. [MariaDB 11.4.14 client source](https://github.com/MariaDB/server/blob/mariadb-11.4.14/client/mysql.cc)
 
 Mac builds select Xcode 16.4 with a macOS 15.0 deployment target. The probes record runner tool versions, source and selected output hashes, linked dependencies, free space, and elapsed time. A configure checkpoint is followed by separate build and relocated binary checks. Package files stay in temporary runner storage.
 

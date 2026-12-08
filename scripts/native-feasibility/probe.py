@@ -137,16 +137,50 @@ def check_digest(path, expected, algorithm="sha256"):
     print(f"{algorithm} {path.name} {actual}", flush=True)
 
 
-def check_signature_status(status):
-    records = [line.split() for line in status.splitlines()
-               if line.startswith("[GNUPG:] VALIDSIG ")]
+def check_signature_status(status, expected_primary=MYSQL_FINGERPRINT):
+    statuses = [line.split() for line in status.splitlines() if line.startswith("[GNUPG:] ")]
+    unacceptable = {
+        "BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY",
+        "KEYEXPIRED", "SIGEXPIRED", "KEYREVOKED", "NODATA", "ERROR", "FAILURE",
+    }
+    require(not any(len(fields) > 1 and fields[1] in unacceptable for fields in statuses),
+            "Detached signature has an unacceptable GnuPG status")
+    records = [fields for fields in statuses if fields[1:2] == ["VALIDSIG"]]
     require(len(records) == 1 and len(records[0]) == 12
-            and records[0][-1] == MYSQL_FINGERPRINT,
+            and records[0][-1] == expected_primary,
             "Detached signature must chain to the pinned Oracle primary fingerprint")
     return records[0][2]
 
 
-def mysql_signature(archive, scratch):
+def verify_mysql_signature(gpg, archive, home, expected_primary):
+    # Relative paths are resolved from the private cwd by native and MSYS GnuPG.
+    common = (gpg, "--no-options", "--homedir", ".", "--batch", "--no-tty", "--no-autostart",
+              "--lock-never", "--trust-model", "always")
+    keyring = home / "mysql.gpg"
+    binary_key = subprocess.run(
+        (*common, "--output", "-", "--dearmor"), input=(home / "mysql.asc").read_bytes(),
+        stdout=subprocess.PIPE, check=True, timeout=60, cwd=home,
+    ).stdout
+    require(bool(binary_key), "Missing dearmored Oracle public key")
+    with keyring.open("xb") as output:
+        output.write(binary_key)
+    listing = run(*common, "--no-keyring", "--with-colons", "--show-keys", "./mysql.gpg",
+                  capture=True, cwd=home)
+    rows = [line.split(":") for line in listing.splitlines()]
+    primary = [rows[index + 1][9:10] for index, row in enumerate(rows[:-1])
+               if row[0] == "pub" and rows[index + 1][0] == "fpr"]
+    require(sum(row[0] in ("pub", "sec") for row in rows) == 1 and primary == [[expected_primary]],
+            "Keyring must contain exactly the pinned Oracle public primary fingerprint")
+
+    # The fingerprint is the trust anchor. Full GnuPG still checks key and signature validity.
+    status = run(*common, "--no-default-keyring", "--keyring", "./mysql.gpg",
+                 "--no-auto-key-retrieve", "--no-auto-key-import",
+                 "--status-fd", "1", "--verify", "./package.asc", f"../{archive.name}",
+                 capture=True, cwd=home)
+    return check_signature_status(status, expected_primary)
+
+
+def mysql_signature(archive, scratch, *, read_only_keyring=False):
     gpg = tool("gpg")
     home = scratch / "gpg"
     home.mkdir(mode=0o700)
@@ -154,11 +188,14 @@ def mysql_signature(archive, scratch):
     signature = home / "package.asc"
     download("https://repo.mysql.com/RPM-GPG-KEY-mysql-2025", key, 64 * 1024)
     download(f"{MYSQL_CDN}/{archive.name}.asc", signature, 64 * 1024)
-    common = (gpg, "--no-options", "--homedir", home, "--batch", "--no-tty",
-              "--no-auto-key-retrieve", "--status-fd", "1")
-    run(*common, "--import", key, capture=True)
-    status = run(*common, "--verify", signature, archive, capture=True)
-    signer = check_signature_status(status)
+    if read_only_keyring:
+        signer = verify_mysql_signature(gpg, archive, home, MYSQL_FINGERPRINT)
+    else:
+        common = (gpg, "--no-options", "--homedir", home, "--batch", "--no-tty",
+                  "--no-auto-key-retrieve", "--status-fd", "1")
+        run(*common, "--import", key, capture=True)
+        status = run(*common, "--verify", signature, archive, capture=True)
+        signer = check_signature_status(status)
     print(f"Oracle detached signature verified: signer {signer}; primary {MYSQL_FINGERPRINT}")
 
 
@@ -216,7 +253,7 @@ def windows_file_version(executable):
 def probe_windows(scratch):
     archive = scratch / f"mysql-{MYSQL_VERSION}-winx64.zip"
     download(f"{MYSQL_CDN}/{archive.name}", archive, 350 * MIB)
-    mysql_signature(archive, scratch)
+    mysql_signature(archive, scratch, read_only_keyring=True)
     check_digest(archive, MYSQL_WINDOWS_MD5, "md5")
     print(f"sha256 {archive.name} {digest(archive)}")
     inspector = tool("llvm-readobj")
@@ -282,6 +319,19 @@ def probe_windows(scratch):
     print("Probe passed: Oracle Windows ZIP signature, x64 PE import closure and relocated versions.")
 
 
+def patch_mariadb_readline(source):
+    client = source / "client/mysql.cc"
+    contents = client.read_bytes()
+    original = b"#if !defined(_WIN32)\n# ifdef __APPLE__\n#  include <editline/readline.h>\n"
+    patched = (b"#if !defined(_WIN32)\n# if defined(__APPLE__) && defined(USE_LIBEDIT_INTERFACE)\n"
+               b"#  include <editline/readline.h>\n")
+    # CMake selects bundled readline, but this branch assumes all Apple builds use libedit.
+    require(contents.count(original) == 1, "Unexpected MariaDB client/mysql.cc readline context")
+    client.write_bytes(contents.replace(original, patched, 1))
+    print(f"MariaDB readline patch matched {source.name}/client/mysql.cc: "
+          f"sha256 {hashlib.sha256(contents).hexdigest()} -> {digest(client)}", flush=True)
+
+
 def mac_source(scratch, vendor):
     if vendor == "mysql":
         name = f"mysql-{MYSQL_VERSION}"
@@ -294,7 +344,10 @@ def mac_source(scratch, vendor):
         archive = scratch / f"{name}.tar.gz"
         download(f"https://archive.mariadb.org/{name}/source/{archive.name}", archive, 250 * MIB)
         check_digest(archive, MARIADB_SOURCE_SHA)
-    return unpack_source(archive, scratch, name, 4 * GIB)
+    source = unpack_source(archive, scratch, name, 4 * GIB)
+    if vendor == "mariadb":
+        patch_mariadb_readline(source)
+    return source
 
 
 def build_openssl(scratch, architecture, env):
