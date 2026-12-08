@@ -1,0 +1,103 @@
+name: Native packaging feasibility
+
+"on":
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full approved lowercase SHA-256 commit on main
+        required: true
+        type: string
+      priority_packages:
+        description: Also run the four priority package probes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  APPROVED_SHA: ${{ inputs.approved_sha }}
+
+jobs:
+  dispatch:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Validate the dispatch before checkout
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          export LC_ALL=C
+          if [[ "$GITHUB_REPOSITORY" != HumptyDumpty101/dbclutch ||
+                "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$DEFAULT_BRANCH" != main || "$GITHUB_REF" != refs/heads/main ||
+                ! "$APPROVED_SHA" =~ ^[0-9a-f]{64}$ ||
+                "$APPROVED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "Dispatch requires the canonical default branch and its approved lowercase SHA-256."
+            exit 1
+          fi
+
+  checkout:
+    needs: dispatch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: mac-arm64
+          - runner: macos-15-intel
+            platform: mac-x64
+          - runner: windows-2025
+            platform: windows-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify Git checkout and native platform
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          interpreter=python3
+          [[ "$RUNNER_OS" != Windows ]] || interpreter=python
+          "$interpreter" -I -B scripts/native-feasibility/probe.py checkout "$EXPECTED_PLATFORM"
+
+  packages:
+    if: ${{ inputs.priority_packages }}
+    needs: checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            platform: mac-x64
+            vendor: mysql
+          - runner: windows-2025
+            platform: windows-x64
+            vendor: mysql
+          - runner: macos-15
+            platform: mac-arm64
+            vendor: mariadb
+          - runner: macos-15-intel
+            platform: mac-x64
+            vendor: mariadb
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Probe the priority package
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+          VENDOR: ${{ matrix.vendor }}
+        run: |
+          interpreter=python3
+          [[ "$RUNNER_OS" != Windows ]] || interpreter=python
+          "$interpreter" -I -B scripts/native-feasibility/probe.py package "$EXPECTED_PLATFORM" "$VENDOR"
