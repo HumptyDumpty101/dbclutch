@@ -11,6 +11,7 @@
 ## Product engineering rules
 
 - Keep the MVP a local desktop app for manually initiated backup and restore. Save profiles in local SQLite and archives under source-profile UUID directories. Exclude a CLI, cloud storage (including S3), scheduling, app authentication, arbitrary archive import, selective backup or restore, and destructive overwrite or merge.
+- Keep saved database profiles reusable and role-free. Choose the database per operation. Restore must offer a searchable saved-database selector and require a separate, empty, compatible target.
 - Build PostgreSQL 17.x first, Oracle MySQL 8.4 LTS and MariaDB 11.4 LTS second with separate vendor tool pairs, and MongoDB 8.0 third with stable FCV 8.0 and paused writes during backup. Verify the bundled tools and app on Apple silicon macOS, Intel macOS, and Windows x64.
 - Keep compatibility policy in a typed engine and bundled-tool registry independent of UI and archive code. Resolve by engine/vendor, supported server family, FCV where applicable, and OS/architecture. Reject unsupported combinations. Record exact source server and producing tool versions in the embedded manifest, including FCV where applicable.
 - Use `os/exec.CommandContext` only for pinned, app-bundled native dump and restore tools at validated absolute paths. Never invoke a shell or resolve tools through `PATH`. Validate inputs, build arguments explicitly, and use safe vendor-specific credential channels. Keep credentials out of argv, SQLite, archives, logs, and evidence.

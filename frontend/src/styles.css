@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #f1f3ee;
+  --color-surface: #fbfcf8;
+  --color-ink: #1d2b25;
+  --color-muted: #505f56;
+  --color-line: #d1d9cf;
+  --color-rail: #192b24;
+  --color-rail-text: #ecf5eb;
+  --color-rail-muted: #b3c6ba;
+  --color-rail-line: #3c5348;
+  --color-accent: #c7efaa;
+  --color-action: #244c37;
+  --color-action-hover: #326146;
+  --color-error: #982f29;
+  --color-error-bg: #fbece9;
+  --color-success-bg: #e5f2e4;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  body { @apply m-0 bg-canvas font-sans text-ink antialiased; }
+  button { @apply cursor-pointer; }
+  button:disabled { @apply cursor-default opacity-55; }
+  :focus-visible { @apply outline-2 outline-offset-3 outline-action; }
+  fieldset { @apply min-w-0 border-0 p-0; }
+  label { @apply grid min-w-0 gap-1.5 text-sm font-semibold; }
+  input, select { @apply min-h-10 min-w-0 w-full rounded-md border border-line bg-white px-3 text-sm font-normal text-ink; }
+  input::placeholder { @apply text-muted opacity-85; }
+  [aria-invalid="true"] { @apply border-error; }
+}
+
+@layer components {
+  .workspace { @apply grid min-h-screen grid-cols-[17rem_minmax(0,1fr)]; }
+  .sidebar { @apply min-w-0 border-r border-rail-line bg-rail p-5 text-rail-text; }
+  .sidebar :focus-visible { @apply outline-accent; }
+  .wordmark { @apply mb-10 flex items-center gap-3 text-xl font-bold tracking-tight; }
+  .brand-mark { @apply grid h-8 w-8 content-center gap-0.5 rounded-lg bg-accent px-2; }
+  .brand-mark i { @apply block h-0.5 rounded-full bg-rail; transform: skewY(-15deg); }
+  .brand-mark i:last-child { @apply w-2/3; }
+  .sidebar-heading { @apply mb-3 flex items-center justify-between gap-2 text-sm font-semibold; }
+  .profile-count { @apply text-xs font-normal tabular-nums text-rail-muted; }
+  .new-button { @apply mb-3 flex min-h-10 w-full items-center gap-2.5 rounded-md border border-rail-line px-3 text-left text-sm font-semibold hover:border-accent disabled:hover:border-rail-line; }
+  .new-button span { @apply text-lg leading-none text-accent; }
+  .catalog-state { @apply mb-3 text-sm text-rail-muted empty:hidden; }
+  .reload-button { @apply mb-3 min-h-9 rounded-md bg-rail-line px-3 text-sm font-semibold; }
+  .profile-list { @apply grid gap-1.5; }
+  .profile-button { @apply grid min-h-13 w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 rounded-md p-2.5 text-left hover:bg-rail-line; }
+  .profile-button[aria-current="true"] { @apply bg-accent text-rail; }
+  .profile-name { @apply truncate text-sm font-semibold; }
+  .profile-meta { @apply truncate text-xs text-rail-muted; }
+  .profile-button[aria-current="true"] .profile-meta { @apply text-action; }
+  .main-pane { @apply px-7 py-7; }
+  .content { @apply mx-auto max-w-3xl; }
+  .page-header { @apply mb-5; }
+  .page-header h1 { @apply mt-1 text-4xl font-bold tracking-tight break-words; }
+  .engine { @apply text-xs font-semibold tracking-wide text-action; }
+  .panel { @apply mb-3 grid gap-3 rounded-xl border border-line bg-surface p-4; }
+  .panel h2 { @apply text-base font-bold; }
+  .field-grid { @apply grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3; }
+  .host-grid { @apply grid-cols-[minmax(0,1fr)_minmax(6.5rem,0.4fr)]; }
+  .hint { @apply text-sm text-muted; }
+  .test-panel .hint { @apply -mt-2; }
+  .test-row { @apply grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3; }
+  .form-footer { @apply flex justify-end; }
+  .primary-button, .secondary-button { @apply min-h-10 whitespace-nowrap rounded-md px-4 text-sm font-bold; }
+  .primary-button { @apply bg-action text-white enabled:hover:bg-action-hover; }
+  .secondary-button { @apply border border-line bg-white text-action enabled:hover:border-action; }
+  .notice:not(:empty), .validation-errors:not(:empty) { @apply mt-3 rounded-md border border-line bg-surface p-3 text-sm; }
+  .notice[data-kind="success"] { @apply bg-success-bg; }
+  .notice[data-kind="error"], .validation-errors:not(:empty) { @apply border-error bg-error-bg text-error; }
+  .validation-errors:not(:empty) { @apply list-disc ps-7; }
+}
+
+@media (max-width: 760px) {
+  .workspace { @apply grid-cols-[13rem_minmax(0,1fr)]; }
+  .sidebar, .main-pane { @apply p-4; }
+}
+
+@media (max-width: 620px) {
+  .workspace { @apply block; }
+  .sidebar { @apply border-r-0 border-b; }
+  .wordmark { @apply mb-4; }
+  .profile-list { @apply max-h-40 grid-cols-[repeat(2,minmax(0,1fr))] overflow-y-auto; }
+}
+
+@media (max-width: 400px) {
+  .field-grid:not(.host-grid), .test-row, .profile-list { @apply grid-cols-1; }
+}
