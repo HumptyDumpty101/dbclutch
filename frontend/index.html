@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+    <title>dbclutch — Saved databases</title>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div class="workspace">
+      <aside class="sidebar" aria-labelledby="profiles-heading">
+        <div class="wordmark"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>dbclutch</div>
+        <div class="sidebar-heading">
+          <h2 id="profiles-heading">Saved databases</h2>
+          <span id="profile-count" class="profile-count"></span>
+        </div>
+        <button type="button" id="new-profile" class="new-button" disabled><span aria-hidden="true">+</span> Add database</button>
+        <p id="catalog-state" class="catalog-state" role="status">Loading saved databases…</p>
+        <button type="button" id="reload-profiles" class="reload-button" hidden>Reload saved databases</button>
+        <ul id="profile-list" class="profile-list"></ul>
+      </aside>
+
+      <main class="main-pane">
+        <div class="content">
+          <header class="page-header">
+            <span class="engine">PostgreSQL 17</span>
+            <h1 id="editor-heading" tabindex="-1">Add database</h1>
+          </header>
+
+          <form id="profile-form" novalidate autocomplete="off">
+            <fieldset id="profile-fields" disabled>
+              <section class="panel" aria-labelledby="connection-heading">
+                <h2 id="connection-heading">Connection settings</h2>
+                <label>Connection name<input id="name" required maxlength="160" placeholder="e.g. Reporting warehouse"></label>
+                <div class="field-grid host-grid">
+                  <label>Host<input id="host" required maxlength="253" placeholder="db.example.com" spellcheck="false" autocapitalize="none"></label>
+                  <label>Port<input id="port" required type="number" min="1" max="65535" step="1" value="5432"></label>
+                </div>
+                <div class="field-grid">
+                  <label>Database<input id="database" required maxlength="63" placeholder="postgres" spellcheck="false" autocapitalize="none"></label>
+                  <label>Username<input id="username" required maxlength="63" spellcheck="false" autocapitalize="none"></label>
+                </div>
+                <label>TLS mode
+                  <select id="tlsMode" aria-describedby="tls-description">
+                    <option value="verify-full">Verify certificate and hostname</option>
+                    <option value="local-only">Unencrypted loopback</option>
+                  </select>
+                </label>
+                <p id="tls-description" class="hint">Uses system-trusted certificates. Unencrypted mode requires a loopback IP.</p>
+              </section>
+
+              <section class="panel test-panel" aria-labelledby="test-heading">
+                <h2 id="test-heading">Connection test</h2>
+                <p id="password-description" class="hint">The password is used once and cleared after the test.</p>
+                <div class="test-row">
+                  <label>Password<input id="password" type="password" maxlength="4096" aria-describedby="password-description"></label>
+                  <button type="button" id="test-connection" class="secondary-button">Test connection</button>
+                </div>
+              </section>
+
+              <div class="form-footer">
+                <button type="submit" id="save-profile" class="primary-button">Save database</button>
+              </div>
+            </fieldset>
+            <div id="operation-status" class="notice" role="status"></div>
+            <ul id="validation-errors" class="validation-errors" aria-live="polite"></ul>
+          </form>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

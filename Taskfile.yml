@@ -1,0 +1,20 @@
+version: '3'
+
+tasks:
+  bindings:
+    desc: Regenerate the TypeScript bindings from the Go services
+    cmds:
+      - wails3 generate bindings -b -ts -i -noevents -d frontend/bindings .
+
+  frontend:
+    desc: Build the frontend after npm ci in frontend/
+    deps: [bindings]
+    dir: frontend
+    cmds:
+      - npm run build
+
+  build:
+    desc: Build the native desktop executable with embedded frontend assets
+    deps: [frontend]
+    cmds:
+      - 'go build -tags production -o bin/dbclutch{{if eq OS "windows"}}.exe{{end}} .'
