@@ -7,7 +7,9 @@ export {
 };
 
 export {
+    OperationKind,
     Phase,
+    RestoreOutcome,
     Status
 } from "./models.js";
 
@@ -15,5 +17,8 @@ export type {
     ArchiveListResult,
     BackupInput,
     Operation,
-    OperationResult
+    OperationResult,
+    RestoreConfirmation,
+    RestoreInput,
+    RestorePreview
 } from "./models.js";

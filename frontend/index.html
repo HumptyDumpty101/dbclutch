@@ -104,5 +104,60 @@
         </div>
       </main>
     </div>
+    <dialog id="restore-dialog" class="restore-dialog" aria-labelledby="restore-heading">
+      <div class="restore-content">
+        <h2 id="restore-heading" tabindex="-1">Restore backup</h2>
+        <p id="restore-archive" class="archive-filename"></p>
+        <form id="restore-form" autocomplete="off" novalidate>
+          <label>Search saved databases
+            <input id="restore-search" type="search" placeholder="Name, host, or database" autocomplete="off" autofocus>
+          </label>
+          <fieldset>
+            <legend class="text-sm font-semibold">Destination database</legend>
+            <p id="restore-picker-status" class="hint" role="status"></p>
+            <ul id="restore-targets" class="restore-targets"></ul>
+          </fieldset>
+          <p id="restore-selected" class="hint" role="status"></p>
+          <label>Destination password
+            <input id="restore-password" type="password" maxlength="4096" autocomplete="off" aria-describedby="restore-password-hint" disabled>
+          </label>
+          <p id="restore-password-hint" class="hint">Used for this restore and cleared when you verify the archive.</p>
+          <div class="restore-actions">
+            <button id="prepare-restore" class="primary-button" type="submit" disabled>Verify archive and destination</button>
+          </div>
+        </form>
+        <section id="restore-preview" aria-labelledby="restore-preview-heading" hidden>
+          <h3 id="restore-preview-heading" tabindex="-1">Confirm verified restore</h3>
+          <dl class="restore-details">
+            <dt>Verified source database</dt>
+            <dd id="restore-source-database"></dd>
+            <dt>Verified archive</dt>
+            <dd id="restore-verified-archive"></dd>
+            <dt>Empty destination</dt>
+            <dd id="restore-destination"></dd>
+            <dt>Confirmation expires</dt>
+            <dd><time id="restore-expiry"></time></dd>
+          </dl>
+          <label class="restore-attestation">
+            <input id="restore-trust-source" type="checkbox">
+            <span>I trust this source and the SQL in its archive.</span>
+          </label>
+          <label class="restore-attestation">
+            <input id="restore-exclusive-target" type="checkbox">
+            <span>I control this empty destination exclusively and will keep its direct endpoint stable and free of other writers and schema changes until the restore finishes.</span>
+          </label>
+          <div class="restore-actions">
+            <button id="change-restore-target" class="secondary-button" type="button">Change destination</button>
+            <button id="confirm-restore" class="primary-button" type="button" disabled>Restore to destination</button>
+          </div>
+        </section>
+        <p id="restore-progress" class="hint empty:hidden" role="status"></p>
+        <p id="restore-bytes" class="hint empty:hidden"></p>
+        <p id="restore-notice" class="notice" role="status"></p>
+        <div class="restore-actions">
+          <button id="cancel-restore" class="secondary-button" type="button">Cancel</button>
+        </div>
+      </div>
+    </dialog>
   </body>
 </html>

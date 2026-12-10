@@ -60,6 +60,14 @@ type Pair struct {
 	descriptor bundle
 }
 
+type Producer struct {
+	BundleID       string
+	DumpTool       string
+	DumpVersion    string
+	RestoreVersion string
+	Format         Format
+}
+
 func (pair Pair) BundleID() string       { return pair.descriptor.id }
 func (pair Pair) DumpTool() string       { return pair.descriptor.dump.name }
 func (pair Pair) DumpVersion() string    { return pair.descriptor.dump.version }
@@ -147,4 +155,59 @@ func (pair Pair) DumpPath(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return nativePath(pair.root, pair.descriptor.dump.path), nil
+}
+
+// ResolvePostgreSQLRestore selects the native pair for a supported archive producer and server version.
+func ResolvePostgreSQLRestore(ctx context.Context, trustedRoot string, engine Engine, vendor Vendor, version, fcv string, producer Producer) (Pair, error) {
+	if err := ctx.Err(); err != nil {
+		return Pair{}, err
+	}
+	source, err := postgreSQLArchiveServer(engine, vendor, version, fcv)
+	if err != nil {
+		return Pair{}, err
+	}
+	entry, err := selectBundle(source, platform{os: runtime.GOOS, arch: runtime.GOARCH})
+	if err != nil || !acceptsProducer(entry, producer) {
+		return Pair{}, ErrUnsupported
+	}
+	return Pair{root: trustedRoot, descriptor: entry}, nil
+}
+
+func postgreSQLArchiveServer(engine Engine, vendor Vendor, version, fcv string) (Server, error) {
+	major, patch, separated := strings.Cut(version, ".")
+	minor, err := strconv.Atoi(patch)
+	if engine != PostgreSQL || vendor != PostgreSQLCommunity || fcv != "" ||
+		!separated || major != "17" || err != nil || minor < 0 ||
+		minor >= postgreSQLVersionFactor || strconv.Itoa(minor) != patch {
+		return Server{}, ErrUnsupported
+	}
+	return Server{engine: engine, vendor: vendor, family: PostgreSQL17, version: version}, nil
+}
+
+func acceptsProducer(target bundle, producer Producer) bool {
+	for _, entry := range bundles {
+		if entry.id == producer.BundleID && entry.engine == target.engine && entry.vendor == target.vendor &&
+			entry.family == target.family && entry.fcv == target.fcv && entry.format == producer.Format &&
+			entry.format == target.format && entry.dump.name == producer.DumpTool &&
+			entry.dump.version == producer.DumpVersion && entry.restore.version == producer.RestoreVersion &&
+			entry.dump.version == target.dump.version && entry.restore.version == target.restore.version {
+			return true
+		}
+	}
+	return false
+}
+
+// SupportsServer reports whether the native pair accepts the live server family.
+func (pair Pair) SupportsServer(server Server) bool {
+	entry := pair.descriptor
+	return entry.id != "" && entry.engine == server.engine && entry.vendor == server.vendor &&
+		entry.family == server.family && entry.fcv == server.fcv
+}
+
+// RestorePath rechecks the restore executable immediately before launch.
+func (pair Pair) RestorePath(ctx context.Context) (string, error) {
+	if err := pair.verify(ctx, pair.descriptor.restore); err != nil {
+		return "", err
+	}
+	return nativePath(pair.root, pair.descriptor.restore.path), nil
 }

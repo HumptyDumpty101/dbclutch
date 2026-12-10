@@ -1,12 +1,12 @@
 //go:build cgo
 
-package postgres
+package privatefs
 
 /*
 #include <fcntl.h>
 #include <sys/stat.h>
 
-static int credential_acl_present(int fd) {
+static int acl_present(int fd) {
 	filesec_t security = filesec_init();
 	if (security == NULL) {
 		return -1;
@@ -25,19 +25,20 @@ import "C"
 
 import "os"
 
-func privateCredentialACL(file *os.File) (bool, error) {
+// HasPrivateACL reports whether ACL entries leave the mode-based privacy check valid.
+func HasPrivateACL(file *os.File) (bool, error) {
 	handle, err := file.SyscallConn()
 	if err != nil {
 		return false, err
 	}
 	var present C.int
 	if err := handle.Control(func(fd uintptr) {
-		present = C.credential_acl_present(C.int(fd))
+		present = C.acl_present(C.int(fd))
 	}); err != nil {
 		return false, err
 	}
 	if present < 0 {
-		return false, ErrCredentials
+		return false, ErrACL
 	}
 	// Darwin ACL entries can grant or inherit access independently of POSIX mode.
 	return present == 0, nil

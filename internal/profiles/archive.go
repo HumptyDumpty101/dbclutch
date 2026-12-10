@@ -73,7 +73,32 @@ type ArchiveSummary struct {
 }
 
 var ErrProfileChanged = errors.New("saved profile revision is no longer current")
+var ErrArchiveNotReady = errors.New("backup is absent or unavailable for restore")
 var errArchiveTransition = errors.New("archive journal transition is no longer current")
+
+type RestoreArchive struct {
+	ID                 string
+	ProfileID          string
+	Basename           string
+	CreatedAtUTC       string
+	SizeBytes          int64
+	SHA256             string
+	ClusterFingerprint string
+	DatabaseOID        uint32
+}
+
+// ReadyArchive loads a completed backup and its immutable restore identity.
+func (s *Store) ReadyArchive(ctx context.Context, id string) (RestoreArchive, error) {
+	var entry RestoreArchive
+	err := s.db.QueryRowContext(ctx, `SELECT id, profile_id, basename, created_at_utc, size_bytes,
+		sha256, cluster_fingerprint, database_oid FROM archives WHERE id=? AND state='ready'`, id).
+		Scan(&entry.ID, &entry.ProfileID, &entry.Basename, &entry.CreatedAtUTC, &entry.SizeBytes,
+			&entry.SHA256, &entry.ClusterFingerprint, &entry.DatabaseOID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RestoreArchive{}, ErrArchiveNotReady
+	}
+	return entry, err
+}
 
 // BackupProfile loads the selected revision of a saved profile.
 func (s *Store) BackupProfile(ctx context.Context, id string, revision int) (Profile, error) {

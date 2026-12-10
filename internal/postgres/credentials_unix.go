@@ -3,8 +3,11 @@
 package postgres
 
 import (
+	"errors"
 	"os"
 	"syscall"
+
+	"github.com/HumptyDumpty101/dbclutch/internal/privatefs"
 )
 
 func makeCredentialRoot(root *os.Root) error {
@@ -21,5 +24,9 @@ func privateCredentialHandle(file *os.File, info os.FileInfo) (bool, error) {
 		(!info.IsDir() && stat.Nlink != 1) {
 		return false, nil
 	}
-	return privateCredentialACL(file)
+	private, err := privatefs.HasPrivateACL(file)
+	if errors.Is(err, privatefs.ErrACL) {
+		return false, ErrCredentials
+	}
+	return private, err
 }

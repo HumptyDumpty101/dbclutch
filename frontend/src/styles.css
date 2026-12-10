@@ -78,6 +78,24 @@
   .archive-list li { @apply grid gap-1 py-3 first:pt-0 last:pb-0; }
   .archive-filename { @apply break-all text-sm font-semibold; }
   .archive-metadata { @apply flex flex-wrap gap-x-3 text-sm text-muted tabular-nums; }
+  .archive-actions { @apply mt-1 flex justify-end; }
+  .restore-dialog { @apply m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-xl border border-line bg-surface text-ink shadow-xl; }
+  .restore-dialog::backdrop { @apply bg-rail/60; }
+  .restore-content { @apply grid gap-3 p-5 sm:p-6; }
+  .restore-content h2 { @apply text-xl font-bold; }
+  .restore-content h3 { @apply text-base font-bold; }
+  #restore-form:not([hidden]), #restore-preview:not([hidden]) { @apply grid gap-3; }
+  .restore-targets { @apply mt-1 max-h-48 divide-y divide-line overflow-y-auto rounded-md border border-line empty:hidden; }
+  .restore-option { @apply grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 px-3 py-2.5; }
+  .restore-option input, .restore-attestation input { @apply mt-0.5 size-4 min-h-0 accent-action; }
+  .restore-option span, .restore-details dd { @apply block break-words; }
+  .restore-option .hint { @apply font-normal; }
+  .restore-option-reason { @apply text-sm font-normal text-error; }
+  .restore-details { @apply grid gap-x-4 gap-y-1 rounded-md border border-line p-3 text-sm sm:grid-cols-[max-content_minmax(0,1fr)]; }
+  .restore-details dt { @apply font-semibold text-muted; }
+  .restore-details dd { @apply mb-1 sm:mb-0; }
+  .restore-attestation { @apply grid-cols-[auto_minmax(0,1fr)] items-start gap-3 font-normal; }
+  .restore-actions { @apply flex flex-wrap justify-end gap-2; }
 }
 
 @media (max-width: 760px) {

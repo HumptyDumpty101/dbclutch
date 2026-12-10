@@ -19,12 +19,28 @@ export interface BackupInput {
 export interface Operation {
     "id": string;
     "profileId": string;
+    "kind": OperationKind;
     "phase": Phase;
     "sequence": number;
     "writtenBytes": number;
+    "restoredBytes": number;
+    "requiredBytes": number;
     "archiveId"?: string;
     "status": Status;
+    "restorePreview"?: RestorePreview | null;
+    "restoreOutcome"?: RestoreOutcome;
+    "cleanupWarning"?: boolean;
 }
+
+export enum OperationKind {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    KindBackup = "backup",
+    KindRestore = "restore",
+};
 
 export interface OperationResult {
     "status": Status;
@@ -46,7 +62,51 @@ export enum Phase {
     PhaseCompleted = "completed",
     PhaseFailed = "failed",
     PhaseCancelled = "cancelled",
+
+    PhaseCheckingTarget = "checking_target",
+    PhaseAwaitingConfirmation = "awaiting_confirmation",
+    PhaseRestoring = "restoring",
 };
+
+export interface RestoreConfirmation {
+    "operationId": string;
+    "token": string;
+    "trustSource": boolean;
+    "exclusiveTarget": boolean;
+}
+
+export interface RestoreInput {
+    "archiveId": string;
+    "targetProfileId": string;
+    "targetRevision": number;
+    "password": string;
+}
+
+export enum RestoreOutcome {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    RestoreNotStarted = "not_started",
+    RestoreApplied = "applied",
+    RestoreRolledBack = "rolled_back",
+    RestoreUnknown = "unknown",
+};
+
+export interface RestorePreview {
+    "token": string;
+    "expiresAtUTC": string;
+    "archiveId": string;
+    "sourceDatabase": string;
+    "targetProfileId": string;
+    "targetRevision": number;
+    "targetName": string;
+    "targetHost": string;
+    "targetPort": number;
+    "targetDatabase": string;
+    "targetServerVersion": string;
+}
 
 export enum Status {
     /**
@@ -76,4 +136,19 @@ export enum Status {
     StatusInterrupted = "interrupted",
     StatusTimeout = "timeout",
     StatusCancelled = "cancelled",
+
+    StatusConfirmationRequired = "confirmation_required",
+    StatusConfirmationExpired = "confirmation_expired",
+    StatusTargetChanged = "target_changed",
+    StatusTargetSource = "target_source",
+    StatusTargetOwner = "target_owner",
+    StatusTargetReadOnly = "target_read_only",
+    StatusTargetLocale = "target_locale",
+    StatusTargetNotEmpty = "target_not_empty",
+    StatusTargetBusy = "target_busy",
+    StatusTargetIdentity = "target_identity",
+    StatusSnapshotSpace = "snapshot_space",
+    StatusRestoreFailed = "restore_failed",
+    StatusRestoreRolledBack = "restore_rolled_back",
+    StatusRestoreUnknown = "restore_unknown",
 };
