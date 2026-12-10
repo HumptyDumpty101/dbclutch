@@ -14,6 +14,7 @@ export {
 } from "./models.js";
 
 export type {
+    ArchiveSummary,
     ConnectionResult,
     Details,
     Endpoint,

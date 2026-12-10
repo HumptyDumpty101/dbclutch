@@ -71,6 +71,13 @@
   .notice[data-kind="success"] { @apply bg-success-bg; }
   .notice[data-kind="error"], .validation-errors:not(:empty) { @apply border-error bg-error-bg text-error; }
   .validation-errors:not(:empty) { @apply list-disc ps-7; }
+  #backup-form { @apply grid gap-3; }
+  #backup-editor-notice:empty, #backup-bytes:empty, #backup-history-status:empty, .archive-list:empty { @apply hidden; }
+  .history-panel { @apply mt-5; }
+  .archive-list { @apply divide-y divide-line; }
+  .archive-list li { @apply grid gap-1 py-3 first:pt-0 last:pb-0; }
+  .archive-filename { @apply break-all text-sm font-semibold; }
+  .archive-metadata { @apply flex flex-wrap gap-x-3 text-sm text-muted tabular-nums; }
 }
 
 @media (max-width: 760px) {

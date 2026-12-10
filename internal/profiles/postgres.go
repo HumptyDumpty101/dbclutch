@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -20,6 +21,8 @@ const (
 )
 
 var postgresSeed, postgresSeedErr = newPostgresSeed()
+
+var ErrInvalidPostgresInput = errors.New("invalid PostgreSQL connection input")
 
 func newPostgresSeed() (*pgconn.Config, error) {
 	// pgconn reads a service file whenever PGSERVICE supplies a service name,
@@ -65,6 +68,19 @@ func postgresConfig(endpoint Endpoint, password string) (*pgconn.Config, error) 
 		config.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: endpoint.Host}
 	}
 	return config, nil
+}
+
+// PostgresConfig validates PostgreSQL connection inputs and provides the shared TLS policy.
+func PostgresConfig(endpoint Endpoint, password string) (Endpoint, *pgconn.Config, error) {
+	if len(validateEndpoint(&endpoint)) != 0 || password == "" || len(password) > maxPasswordBytes ||
+		!utf8.ValidString(password) || strings.ContainsRune(password, 0) {
+		return Endpoint{}, nil, ErrInvalidPostgresInput
+	}
+	config, err := postgresConfig(endpoint, password)
+	if err != nil {
+		return Endpoint{}, nil, errors.New("PostgreSQL connection settings unavailable")
+	}
+	return endpoint, config, nil
 }
 
 func probePostgres(ctx context.Context, config *pgconn.Config) ConnectionResult {

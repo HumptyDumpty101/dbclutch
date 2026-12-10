@@ -230,7 +230,7 @@ func TestMigrateRoleCatalog(t *testing.T) {
 		t.Fatalf("migration changed saved profiles: %v, %v", got, err)
 	}
 	var version, roleColumns int
-	if err := migrated.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := migrated.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatalf("catalog version = %d, err = %v", version, err)
 	}
 	if err := migrated.db.QueryRowContext(ctx,
