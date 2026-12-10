@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const profileSchemaVersion = 2
+const profileSchemaVersion = 3
 
 var errStaleProfile = errors.New("profile revision no longer current")
 
@@ -80,7 +80,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, errors.New("insecure catalog file permissions")
 	}
 
-	db, err := sql.Open("sqlite", catalogDSN(path))
+	// The driver applies these to any connection it opens, including a
+	// replacement after cancellation or a driver error.
+	db, err := sql.Open("sqlite", catalogDSN(path)+"&_pragma=busy_timeout(2000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)")
 	if err != nil {
 		return nil, fmt.Errorf("open catalog: %w", err)
 	}
@@ -103,10 +105,6 @@ func catalogDSN(absolutePath string) string {
 }
 
 func (s *Store) initialize(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, "PRAGMA busy_timeout = 2000; PRAGMA foreign_keys = ON"); err != nil {
-		return fmt.Errorf("configure catalog: %w", err)
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin catalog migration: %w", err)
@@ -127,11 +125,14 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE profiles DROP COLUMN role"); err != nil {
 			return fmt.Errorf("remove legacy profile role: %w", err)
 		}
-	case profileSchemaVersion:
+	case 2, profileSchemaVersion:
 	default:
 		return errors.New("unsupported catalog version")
 	}
 	if version != profileSchemaVersion {
+		if _, err := tx.ExecContext(ctx, createArchives); err != nil {
+			return fmt.Errorf("create archive journal: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", profileSchemaVersion)); err != nil {
 			return fmt.Errorf("set catalog version: %w", err)
 		}

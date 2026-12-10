@@ -30,6 +30,30 @@
             <h1 id="editor-heading" tabindex="-1">Add database</h1>
           </header>
 
+          <section id="backup-activity" class="panel" aria-labelledby="backup-activity-heading" hidden>
+            <h2 id="backup-activity-heading">Backup in progress</h2>
+            <p id="backup-source"></p>
+            <p id="backup-progress" class="hint" role="status"></p>
+            <p id="backup-bytes" class="hint"></p>
+            <p id="backup-monitor-notice" class="notice" role="status"></p>
+            <div>
+              <button type="button" id="cancel-backup" class="secondary-button" disabled>Cancel backup</button>
+            </div>
+          </section>
+
+          <section id="backup-panel" class="panel" aria-labelledby="backup-heading" hidden>
+            <h2 id="backup-heading">Backup</h2>
+            <form id="backup-form" autocomplete="off" novalidate>
+              <p id="backup-instructions" class="hint">Enter the database password for this backup. It clears when you start.</p>
+              <div class="test-row">
+                <label>Backup password<input id="backup-password" type="password" required maxlength="4096" aria-describedby="backup-instructions"></label>
+                <button type="submit" id="start-backup" class="primary-button">Start backup</button>
+              </div>
+            </form>
+            <p id="backup-editor-notice" class="hint" role="status"></p>
+            <p id="backup-notice" class="notice" role="status"></p>
+          </section>
+
           <form id="profile-form" novalidate autocomplete="off">
             <fieldset id="profile-fields" disabled>
               <section class="panel" aria-labelledby="connection-heading">
@@ -68,6 +92,15 @@
             <div id="operation-status" class="notice" role="status"></div>
             <ul id="validation-errors" class="validation-errors" aria-live="polite"></ul>
           </form>
+
+          <section id="backup-history" class="panel history-panel" aria-labelledby="backup-history-heading" hidden>
+            <h2 id="backup-history-heading">Backup history</h2>
+            <p id="backup-history-status" class="hint" role="status"></p>
+            <ul id="archive-list" class="archive-list"></ul>
+            <div id="backup-history-retry" hidden>
+              <button type="button" id="reload-archives" class="secondary-button">Retry loading history</button>
+            </div>
+          </section>
         </div>
       </main>
     </div>

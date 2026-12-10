@@ -7,14 +7,8 @@ import {
 import { ConnectionStatus, TLSMode } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { Endpoint, FieldError, Profile, SaveInput } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import { profilesSchema, saveResultSchema, testResultSchema, tlsSchema } from "./profiles.schemas";
-
-function element<T extends HTMLElement>(id: string, kind: new () => T): T {
-  const result = document.getElementById(id);
-  if (!(result instanceof kind)) {
-    throw new Error("The database editor could not be initialized.");
-  }
-  return result;
-}
+import { markBackupEditorEdited, setBackupEditorBusy, setBackupProfile } from "./backups";
+import { element } from "./dom";
 
 const heading = element("editor-heading", HTMLHeadingElement);
 const catalogState = element("catalog-state", HTMLParagraphElement);
@@ -86,6 +80,7 @@ function showErrors(errors: readonly FieldError[]): void {
 }
 
 function setBusy(busy: boolean): void {
+  setBackupEditorBusy(busy);
   fields.disabled = busy;
   newButton.disabled = busy;
   reloadButton.disabled = busy;
@@ -139,6 +134,7 @@ function openProfile(profile?: Profile): void {
   controls.username.value = endpoint.username;
   controls.tlsMode.value = endpoint.tlsMode;
   controls.password.value = "";
+  setBackupProfile(profile);
   clearFeedback();
   reloadButton.hidden = true;
   renderProfiles();
@@ -256,6 +252,7 @@ form.addEventListener("input", (event) => {
   clearFeedback();
   if (event.target !== controls.password) {
     controls.password.value = "";
+    markBackupEditorEdited();
   }
 });
 controls.password.addEventListener("keydown", (event) => {

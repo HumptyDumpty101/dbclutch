@@ -1,0 +1,318 @@
+import { Phase, Status } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/models";
+import {
+  CancelOperation,
+  GetOperation,
+  ListArchives,
+  StartBackup,
+} from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/service";
+import type { Profile } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
+import {
+  archiveListResultSchema,
+  backupInputSchema,
+  operationResultSchema,
+} from "./backups.schemas";
+import type { ArchiveSummary, BackupOperation } from "./backups.schemas";
+import type { BackupJob } from "./backups.types";
+import { element } from "./dom";
+
+const panel = element("backup-panel", HTMLElement);
+const form = element("backup-form", HTMLFormElement);
+const password = element("backup-password", HTMLInputElement);
+const startButton = element("start-backup", HTMLButtonElement);
+const editorNotice = element("backup-editor-notice", HTMLParagraphElement);
+const notice = element("backup-notice", HTMLParagraphElement);
+const activity = element("backup-activity", HTMLElement);
+const sourceName = element("backup-source", HTMLParagraphElement);
+const progress = element("backup-progress", HTMLParagraphElement);
+const bytes = element("backup-bytes", HTMLParagraphElement);
+const monitorNotice = element("backup-monitor-notice", HTMLParagraphElement);
+const cancelButton = element("cancel-backup", HTMLButtonElement);
+const history = element("backup-history", HTMLElement);
+const historyStatus = element("backup-history-status", HTMLParagraphElement);
+const archiveList = element("archive-list", HTMLUListElement);
+const historyRetry = element("backup-history-retry", HTMLDivElement);
+const reloadButton = element("reload-archives", HTMLButtonElement);
+
+const pollInterval = 500;
+const byteFormat = new Intl.NumberFormat();
+const timeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "medium",
+  timeZone: "UTC",
+});
+
+const phaseMessages = {
+  [Phase.PhaseQueued]: "Waiting to start…",
+  [Phase.PhaseDiscovering]: "Checking the database and backup tools…",
+  [Phase.PhaseWriting]: "Writing the backup archive…",
+  [Phase.PhaseVerifying]: "Verifying the backup archive…",
+  [Phase.PhasePublishing]: "Publishing the verified archive…",
+  [Phase.PhaseCancelling]: "Cancelling backup…",
+  [Phase.PhaseCompleted]: "Backup completed.",
+  [Phase.PhaseFailed]: "Backup failed.",
+  [Phase.PhaseCancelled]: "Backup cancelled.",
+} satisfies Readonly<Record<Exclude<Phase, Phase.$zero>, string>>;
+
+const statusMessages = {
+  [Status.$zero]: "Could not start the backup. Try again.",
+  [Status.StatusOK]: "Could not read the backup status. Check backup history.",
+  [Status.StatusInvalid]: "Enter a valid password for the saved database.",
+  [Status.StatusNotFound]: "This backup operation is no longer available. Check backup history.",
+  [Status.StatusBusy]: "A backup is already running.",
+  [Status.StatusProfileChanged]: "The saved database changed. Reopen dbclutch and try again.",
+  [Status.StatusUnsupported]: "Backup requires a supported PostgreSQL 17 server and desktop platform.",
+  [Status.StatusTools]: "The bundled PostgreSQL backup tools could not be verified.",
+  [Status.StatusAuthentication]: "PostgreSQL rejected authentication. Check the saved username and password.",
+  [Status.StatusTLS]: "TLS verification failed. Check the hostname and trusted certificate.",
+  [Status.StatusConnection]: "Could not connect to PostgreSQL. Check the saved connection settings.",
+  [Status.StatusVisibility]: "The saved database account lacks the access required for a complete backup.",
+  [Status.StatusScope]: "This database contains objects that this version cannot back up.",
+  [Status.StatusSource]: "Could not establish a consistent snapshot of the saved database.",
+  [Status.StatusDump]: "The PostgreSQL dump failed.",
+  [Status.StatusStorage]: "Could not save the archive. Check available storage and try again.",
+  [Status.StatusIntegrity]: "Archive verification failed.",
+  [Status.StatusLimit]: "The backup exceeded the archive size limit.",
+  [Status.StatusCollision]: "An archive already uses the generated filename. Try again.",
+  [Status.StatusRecovery]: "Restart dbclutch to reconcile the backup catalog, then check backup history.",
+  [Status.StatusInterrupted]: "The backup was interrupted.",
+  [Status.StatusTimeout]: "The backup timed out.",
+  [Status.StatusCancelled]: "Backup cancelled.",
+} satisfies Readonly<Record<Status, string>>;
+
+let selected: Profile | undefined;
+let view = 0;
+let edited = false;
+let editorBusy = false;
+let historyRequest = 0;
+let job: BackupJob = { state: "idle" };
+let cancelPending = false;
+
+function showNotice(message = "", kind = ""): void {
+  notice.textContent = message;
+  notice.dataset.kind = kind;
+}
+
+function syncControls(): void {
+  const blocked = !selected || edited || editorBusy || job.state !== "idle";
+  password.disabled = blocked;
+  startButton.disabled = blocked;
+  const editorMessage = edited ? "Save connection changes before starting a backup." : "";
+  if (editorNotice.textContent !== editorMessage) editorNotice.textContent = editorMessage;
+
+  activity.hidden = job.state === "idle";
+  sourceName.textContent = job.state === "idle" ? "" : job.source.profile.details.name;
+  cancelButton.disabled = job.state !== "running" || cancelPending ||
+    job.operation.phase === Phase.PhasePublishing || job.operation.phase === Phase.PhaseCancelling;
+}
+
+function renderArchive(archive: ArchiveSummary): HTMLLIElement {
+  const item = document.createElement("li");
+  const filename = document.createElement("span");
+  filename.className = "archive-filename";
+  filename.textContent = archive.fileName;
+
+  const metadata = document.createElement("div");
+  metadata.className = "archive-metadata";
+  const time = document.createElement("time");
+  time.dateTime = archive.createdAtUTC;
+  const milliseconds = archive.createdAtUTC.slice(0, 23);
+  time.textContent = `${timeFormat.format(new Date(`${milliseconds}Z`))} UTC`;
+  const size = document.createElement("span");
+  size.textContent = `${byteFormat.format(archive.sizeBytes)} bytes`;
+  metadata.append(time, size);
+  item.append(filename, metadata);
+  return item;
+}
+
+async function loadHistory(profile: Profile): Promise<void> {
+  const request = ++historyRequest;
+  historyRetry.hidden = true;
+  historyStatus.textContent = "Loading backup history…";
+  try {
+    const { status, archives } = archiveListResultSchema.parse(await ListArchives(profile.id));
+    if (request !== historyRequest) return;
+    if (status !== Status.StatusOK || archives.some((item) => item.profileId !== profile.id)) {
+      throw new Error("Backup history could not be read.");
+    }
+    const items = document.createDocumentFragment();
+    archives.forEach((archive) => items.append(renderArchive(archive)));
+    archiveList.replaceChildren(items);
+    historyStatus.textContent = archives.length ? "" : "No backups for this database yet.";
+  } catch {
+    if (request !== historyRequest) return;
+    archiveList.replaceChildren();
+    historyStatus.textContent = "Could not load backup history.";
+    historyRetry.hidden = false;
+  }
+}
+
+export function setBackupProfile(profile?: Profile): void {
+  selected = profile;
+  view++;
+  historyRequest++;
+  edited = false;
+  password.value = "";
+  password.removeAttribute("aria-invalid");
+  showNotice();
+  panel.hidden = !profile;
+  history.hidden = !profile;
+  historyStatus.textContent = "";
+  historyRetry.hidden = true;
+  archiveList.replaceChildren();
+  syncControls();
+  if (profile) void loadHistory(profile);
+}
+
+export function setBackupEditorBusy(busy: boolean): void {
+  editorBusy = busy;
+  if (busy) password.value = "";
+  syncControls();
+}
+
+export function markBackupEditorEdited(): void {
+  if (!selected || edited) return;
+  edited = true;
+  view++;
+  password.value = "";
+  password.removeAttribute("aria-invalid");
+  showNotice();
+  syncControls();
+}
+
+function setProgress(message: string): void {
+  if (progress.textContent !== message) progress.textContent = message;
+}
+
+function setMonitorNotice(message = ""): void {
+  if (monitorNotice.textContent !== message) monitorNotice.textContent = message;
+}
+
+function operationIsCurrent(id: string): boolean {
+  return job.state === "running" && job.operation.id === id;
+}
+
+function applyOperation(operation: BackupOperation): void {
+  if (job.state === "idle" || operation.profileId !== job.source.profile.id) return;
+  if (job.state === "running" &&
+      (operation.id !== job.operation.id || operation.sequence < job.operation.sequence)) return;
+
+  const source = job.source;
+  setMonitorNotice();
+  const phase = operation.phase;
+  if (phase === Phase.PhaseCompleted || phase === Phase.PhaseFailed || phase === Phase.PhaseCancelled) {
+    job = { state: "idle" };
+    if (view === source.view) {
+      if (phase === Phase.PhaseFailed) {
+        showNotice(statusMessages[operation.status], "error");
+      } else {
+        showNotice(phaseMessages[phase], phase === Phase.PhaseCompleted ? "success" : "");
+      }
+    }
+    if (phase === Phase.PhaseCompleted && selected?.id === source.profile.id) void loadHistory(selected);
+  } else {
+    job = { state: "running", source, operation };
+    setProgress(phaseMessages[phase]);
+    bytes.textContent = operation.writtenBytes > 0
+      ? `${byteFormat.format(operation.writtenBytes)} bytes written`
+      : "";
+  }
+  syncControls();
+}
+
+async function pollOperation(id: string): Promise<void> {
+  if (!operationIsCurrent(id)) return;
+  try {
+    const { status, operation } = operationResultSchema.parse(await GetOperation(id));
+    if (!operationIsCurrent(id)) return;
+    if (status === Status.StatusOK && operation?.id === id) {
+      applyOperation(operation);
+    } else if (status === Status.StatusNotFound && job.state === "running") {
+      if (view === job.source.view) showNotice(statusMessages[status], "error");
+      job = { state: "idle" };
+      syncControls();
+    } else {
+      setMonitorNotice("Backup progress is temporarily unavailable. Retrying…");
+    }
+  } catch {
+    if (operationIsCurrent(id)) setMonitorNotice("Backup progress is temporarily unavailable. Retrying…");
+  }
+  // Schedule after the response so slow WebView calls cannot stack up.
+  if (operationIsCurrent(id)) window.setTimeout(() => { void pollOperation(id); }, pollInterval);
+}
+
+function dispatchBackup(profile: Profile) {
+  const input = backupInputSchema.safeParse({
+    profileId: profile.id,
+    revision: profile.revision,
+    password: password.value,
+  });
+  password.value = "";
+  return input.success ? StartBackup(input.data) : undefined;
+}
+
+async function startBackup(): Promise<void> {
+  if (!selected || startButton.disabled) return;
+  const source = { profile: selected, view };
+  password.removeAttribute("aria-invalid");
+  showNotice();
+  try {
+    const pending = dispatchBackup(source.profile);
+    if (!pending) {
+      showNotice(statusMessages[Status.StatusInvalid], "error");
+      password.setAttribute("aria-invalid", "true");
+      password.focus();
+      return;
+    }
+    job = { state: "starting", source };
+    setProgress("Starting backup…");
+    setMonitorNotice();
+    bytes.textContent = "";
+    syncControls();
+    const { status, operation } = operationResultSchema.parse(await pending);
+    if (status === Status.StatusOK && operation?.profileId === source.profile.id) {
+      applyOperation(operation);
+      void pollOperation(operation.id);
+      if (view === source.view && document.activeElement === document.body && !cancelButton.disabled) cancelButton.focus();
+      return;
+    }
+    if (view === source.view) showNotice(statusMessages[status], "error");
+  } catch {
+    if (view === source.view) showNotice(statusMessages[Status.$zero], "error");
+  }
+  job = { state: "idle" };
+  syncControls();
+}
+
+async function cancelBackup(): Promise<void> {
+  if (job.state !== "running" || cancelButton.disabled) return;
+  const { id } = job.operation;
+  cancelPending = true;
+  syncControls();
+  try {
+    const { status, operation } = operationResultSchema.parse(await CancelOperation(id));
+    if (!operationIsCurrent(id)) return;
+    if (status === Status.StatusOK && operation?.id === id) {
+      applyOperation(operation);
+    } else {
+      setMonitorNotice("Could not request cancellation. Try again.");
+    }
+  } catch {
+    if (operationIsCurrent(id)) setMonitorNotice("Could not request cancellation. Try again.");
+  } finally {
+    cancelPending = false;
+    syncControls();
+  }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void startBackup();
+});
+password.addEventListener("input", () => {
+  password.removeAttribute("aria-invalid");
+  showNotice();
+});
+cancelButton.addEventListener("click", () => { void cancelBackup(); });
+reloadButton.addEventListener("click", () => {
+  if (selected) void loadHistory(selected);
+});
