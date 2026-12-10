@@ -66,6 +66,13 @@ const (
 	PhaseCancelled   Phase = "cancelled"
 )
 
+type OperationKind string
+
+const (
+	KindBackup  OperationKind = "backup"
+	KindRestore OperationKind = "restore"
+)
+
 type BackupInput struct {
 	ProfileID string `json:"profileId"`
 	Revision  int    `json:"revision"`
@@ -73,13 +80,19 @@ type BackupInput struct {
 }
 
 type Operation struct {
-	ID           string `json:"id"`
-	ProfileID    string `json:"profileId"`
-	Phase        Phase  `json:"phase"`
-	Sequence     uint64 `json:"sequence"`
-	WrittenBytes int64  `json:"writtenBytes"`
-	ArchiveID    string `json:"archiveId,omitempty"`
-	Status       Status `json:"status"`
+	ID             string          `json:"id"`
+	ProfileID      string          `json:"profileId"`
+	Kind           OperationKind   `json:"kind"`
+	Phase          Phase           `json:"phase"`
+	Sequence       uint64          `json:"sequence"`
+	WrittenBytes   int64           `json:"writtenBytes"`
+	RestoredBytes  int64           `json:"restoredBytes"`
+	RequiredBytes  int64           `json:"requiredBytes"`
+	ArchiveID      string          `json:"archiveId,omitempty"`
+	Status         Status          `json:"status"`
+	RestorePreview *RestorePreview `json:"restorePreview,omitempty"`
+	RestoreOutcome RestoreOutcome  `json:"restoreOutcome,omitempty"`
+	CleanupWarning bool            `json:"cleanupWarning,omitempty"`
 }
 
 type OperationResult struct {
@@ -111,11 +124,14 @@ type Manager struct {
 }
 
 type Service struct {
-	journal    *journal
-	bundleRoot string
-	prepare    prepareBackup
-	now        func() time.Time
-	newID      func() (uuid.UUID, error)
+	journal         *journal
+	bundleRoot      string
+	prepare         prepareBackup
+	inspectTarget   inspectRestoreTarget
+	restoreNative   runNativeRestore
+	confirmationTTL time.Duration
+	now             func() time.Time
+	newID           func() (uuid.UUID, error)
 
 	mu       sync.Mutex
 	current  *runningOperation
@@ -128,6 +144,9 @@ type runningOperation struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	bytes    atomic.Int64
+
+	confirmed chan struct{}
+	expires   time.Time
 }
 
 // Open takes exclusive ownership of the data root before recovering the journal.
@@ -154,6 +173,12 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 	}
 	service := &Service{
 		journal: j, bundleRoot: bundleRoot, now: time.Now, newID: uuid.NewRandom,
+		confirmationTTL: restoreConfirmationTTL,
+		inspectTarget:   postgres.InspectRestoreTarget,
+		restoreNative: func(ctx context.Context, root string, request postgres.RestoreRequest, password string,
+			target postgres.RestoreTarget, payload io.Reader) (postgres.RestoreOutcome, error) {
+			return postgres.Restore(ctx, root, credentials, request, password, target, payload)
+		},
 		prepare: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedBackup, error) {
 			return postgres.PrepareBackup(ctx, root, credentials, endpoint, password)
 		},
@@ -173,6 +198,7 @@ func (m *Manager) Close() error {
 		current := s.current
 		if current != nil {
 			current.cancel()
+			current.snapshot.RestorePreview = nil
 		}
 		s.mu.Unlock()
 		if current != nil {
@@ -185,36 +211,42 @@ func (m *Manager) Close() error {
 
 // StartBackup queues a single operation tied to the selected profile revision.
 func (s *Service) StartBackup(ctx context.Context, input BackupInput) OperationResult {
-	if !validID(input.ProfileID) || input.Revision < 1 || input.Revision > maxRevision ||
-		input.Password == "" || len(input.Password) > maxPassword || !utf8.ValidString(input.Password) ||
-		strings.ContainsAny(input.Password, "\x00\r\n") {
+	if !validSelection(input.ProfileID, input.Revision, input.Password) {
 		return OperationResult{Status: StatusInvalid}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	work, current, status := s.beginOperation(ctx, input.ProfileID, KindBackup)
+	if status != StatusOK {
+		return OperationResult{Status: status}
+	}
+	go s.run(work, current, input)
+	return s.currentResult()
+}
+
+func (s *Service) beginOperation(ctx context.Context, profileID string, kind OperationKind) (context.Context, *runningOperation, Status) {
 	if s.closed {
-		return OperationResult{Status: StatusStorage}
+		return nil, nil, StatusStorage
 	}
 	if ctx.Err() != nil {
-		return OperationResult{Status: classify(ctx.Err())}
+		return nil, nil, classify(ctx.Err())
 	}
 	if s.current != nil {
-		return OperationResult{Status: StatusBusy}
+		return nil, nil, StatusBusy
 	}
 	id, err := s.newID()
 	if err != nil {
-		return OperationResult{Status: StatusStorage}
+		return nil, nil, StatusStorage
 	}
 	// Wails ends the request after returning the operation ID. The manager
 	// owns the operation cancellation and its parent request values are unused.
 	work, cancel := context.WithTimeout(context.Background(), backupTimeout)
 	current := &runningOperation{
-		snapshot: Operation{ID: id.String(), ProfileID: input.ProfileID, Phase: PhaseQueued, Sequence: 1, Status: StatusOK},
+		snapshot: Operation{ID: id.String(), ProfileID: profileID, Kind: kind, Phase: PhaseQueued, Sequence: 1, Status: StatusOK},
 		cancel:   cancel, done: make(chan struct{}),
 	}
 	s.current = current
-	go s.run(work, current, input)
-	return s.currentResult()
+	return work, current, StatusOK
 }
 
 // GetOperation returns the latest snapshot for the current or most recent operation.
@@ -238,6 +270,7 @@ func (s *Service) CancelOperation(ctx context.Context, id string) OperationResul
 	if current != nil && current.snapshot.ID == id && current.snapshot.Phase != PhasePublishing &&
 		current.snapshot.Phase != PhaseCancelling {
 		current.cancel()
+		current.snapshot.RestorePreview = nil
 		current.snapshot.Phase = PhaseCancelling
 		current.snapshot.Sequence++
 	}
@@ -282,12 +315,24 @@ func (s *Service) findOperation(id string) OperationResult {
 
 func (s *Service) currentResult() OperationResult {
 	current := s.current
-	if count := current.bytes.Load(); count != current.snapshot.WrittenBytes {
-		current.snapshot.WrittenBytes = count
-		current.snapshot.Sequence++
-	}
+	current.refreshBytes()
 	snapshot := current.snapshot
+	if snapshot.RestorePreview != nil {
+		preview := *snapshot.RestorePreview
+		snapshot.RestorePreview = &preview
+	}
 	return OperationResult{Status: StatusOK, Operation: &snapshot}
+}
+
+func (op *runningOperation) refreshBytes() {
+	total := &op.snapshot.WrittenBytes
+	if op.snapshot.Kind == KindRestore {
+		total = &op.snapshot.RestoredBytes
+	}
+	if count := op.bytes.Load(); count != *total {
+		*total = count
+		op.snapshot.Sequence++
+	}
 }
 
 func (s *Service) phase(ctx context.Context, op *runningOperation, phase Phase) error {
@@ -305,25 +350,38 @@ func (s *Service) run(ctx context.Context, op *runningOperation, input BackupInp
 	defer close(op.done)
 	defer op.cancel()
 	archiveID, err := s.backup(ctx, op, input)
-	status := classify(err)
+	s.finish(op, classify(err), archiveID, "", false)
+}
+
+func (s *Service) finish(op *runningOperation, status Status, archiveID string, outcome RestoreOutcome, cleanupWarning bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	// Cancel and terminal disposition use the same lock so cancellation
 	// cannot move a completed operation back to a nonterminal phase.
 	switch status {
 	case StatusOK:
 		op.snapshot.Phase = PhaseCompleted
-		op.snapshot.ArchiveID = archiveID
+		if archiveID != "" {
+			op.snapshot.ArchiveID = archiveID
+		}
 	case StatusCancelled:
 		op.snapshot.Phase = PhaseCancelled
 	default:
 		op.snapshot.Phase = PhaseFailed
 	}
 	op.snapshot.Status = status
+	op.snapshot.RestoreOutcome = outcome
+	op.snapshot.RestorePreview = nil
+	op.snapshot.CleanupWarning = cleanupWarning
+	op.refreshBytes()
 	op.snapshot.Sequence++
-	op.snapshot.WrittenBytes = op.bytes.Load()
 	s.previous = &op.snapshot
 	s.current = nil
-	s.mu.Unlock()
+}
+
+func validSelection(id string, revision int, password string) bool {
+	return validID(id) && revision >= 1 && revision <= maxRevision && password != "" &&
+		len(password) <= maxPassword && utf8.ValidString(password) && !strings.ContainsAny(password, "\x00\r\n")
 }
 
 func validID(value string) bool {

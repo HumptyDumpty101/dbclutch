@@ -134,7 +134,7 @@ function openProfile(profile?: Profile): void {
   controls.username.value = endpoint.username;
   controls.tlsMode.value = endpoint.tlsMode;
   controls.password.value = "";
-  setBackupProfile(profile);
+  setBackupProfile(profile, savedProfiles);
   clearFeedback();
   reloadButton.hidden = true;
   renderProfiles();

@@ -14,6 +14,7 @@ import {
 import type { ArchiveSummary, BackupOperation } from "./backups.schemas";
 import type { BackupJob } from "./backups.types";
 import { element } from "./dom";
+import { openRestore } from "./restore";
 
 const panel = element("backup-panel", HTMLElement);
 const form = element("backup-form", HTMLFormElement);
@@ -51,14 +52,14 @@ const phaseMessages = {
   [Phase.PhaseCompleted]: "Backup completed.",
   [Phase.PhaseFailed]: "Backup failed.",
   [Phase.PhaseCancelled]: "Backup cancelled.",
-} satisfies Readonly<Record<Exclude<Phase, Phase.$zero>, string>>;
+} satisfies Readonly<Record<BackupOperation["phase"], string>>;
 
-const statusMessages = {
+const statusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.$zero]: "Could not start the backup. Try again.",
   [Status.StatusOK]: "Could not read the backup status. Check backup history.",
   [Status.StatusInvalid]: "Enter a valid password for the saved database.",
   [Status.StatusNotFound]: "This backup operation is no longer available. Check backup history.",
-  [Status.StatusBusy]: "A backup is already running.",
+  [Status.StatusBusy]: "A backup or restore is already running.",
   [Status.StatusProfileChanged]: "The saved database changed. Reopen dbclutch and try again.",
   [Status.StatusUnsupported]: "Backup requires a supported PostgreSQL 17 server and desktop platform.",
   [Status.StatusTools]: "The bundled PostgreSQL backup tools could not be verified.",
@@ -77,9 +78,10 @@ const statusMessages = {
   [Status.StatusInterrupted]: "The backup was interrupted.",
   [Status.StatusTimeout]: "The backup timed out.",
   [Status.StatusCancelled]: "Backup cancelled.",
-} satisfies Readonly<Record<Status, string>>;
+};
 
 let selected: Profile | undefined;
+let savedProfiles: readonly Profile[] = [];
 let view = 0;
 let edited = false;
 let editorBusy = false;
@@ -103,9 +105,12 @@ function syncControls(): void {
   sourceName.textContent = job.state === "idle" ? "" : job.source.profile.details.name;
   cancelButton.disabled = job.state !== "running" || cancelPending ||
     job.operation.phase === Phase.PhasePublishing || job.operation.phase === Phase.PhaseCancelling;
+  archiveList.querySelectorAll("button").forEach((button) => {
+    button.disabled = editorBusy || job.state !== "idle";
+  });
 }
 
-function renderArchive(archive: ArchiveSummary): HTMLLIElement {
+function renderArchive(archive: ArchiveSummary, source: Profile): HTMLLIElement {
   const item = document.createElement("li");
   const filename = document.createElement("span");
   filename.className = "archive-filename";
@@ -120,7 +125,19 @@ function renderArchive(archive: ArchiveSummary): HTMLLIElement {
   const size = document.createElement("span");
   size.textContent = `${byteFormat.format(archive.sizeBytes)} bytes`;
   metadata.append(time, size);
-  item.append(filename, metadata);
+  const actions = document.createElement("div");
+  actions.className = "archive-actions";
+  const restoreButton = document.createElement("button");
+  restoreButton.type = "button";
+  restoreButton.className = "secondary-button";
+  restoreButton.textContent = "Restore";
+  restoreButton.setAttribute("aria-label", `Restore ${archive.fileName}`);
+  restoreButton.disabled = editorBusy || job.state !== "idle";
+  restoreButton.addEventListener("click", () => {
+    if (selected?.id === source.id && !restoreButton.disabled) openRestore(archive, source, savedProfiles);
+  });
+  actions.append(restoreButton);
+  item.append(filename, metadata, actions);
   return item;
 }
 
@@ -135,7 +152,7 @@ async function loadHistory(profile: Profile): Promise<void> {
       throw new Error("Backup history could not be read.");
     }
     const items = document.createDocumentFragment();
-    archives.forEach((archive) => items.append(renderArchive(archive)));
+    archives.forEach((archive) => items.append(renderArchive(archive, profile)));
     archiveList.replaceChildren(items);
     historyStatus.textContent = archives.length ? "" : "No backups for this database yet.";
   } catch {
@@ -146,8 +163,9 @@ async function loadHistory(profile: Profile): Promise<void> {
   }
 }
 
-export function setBackupProfile(profile?: Profile): void {
+export function setBackupProfile(profile: Profile | undefined, profiles: readonly Profile[]): void {
   selected = profile;
+  savedProfiles = profiles;
   view++;
   historyRequest++;
   edited = false;
@@ -203,7 +221,7 @@ function applyOperation(operation: BackupOperation): void {
     job = { state: "idle" };
     if (view === source.view) {
       if (phase === Phase.PhaseFailed) {
-        showNotice(statusMessages[operation.status], "error");
+        showNotice(statusMessages[operation.status] ?? "Backup failed.", "error");
       } else {
         showNotice(phaseMessages[phase], phase === Phase.PhaseCompleted ? "success" : "");
       }
@@ -275,7 +293,7 @@ async function startBackup(): Promise<void> {
       if (view === source.view && document.activeElement === document.body && !cancelButton.disabled) cancelButton.focus();
       return;
     }
-    if (view === source.view) showNotice(statusMessages[status], "error");
+    if (view === source.view) showNotice(statusMessages[status] ?? statusMessages[Status.$zero], "error");
   } catch {
     if (view === source.view) showNotice(statusMessages[Status.$zero], "error");
   }

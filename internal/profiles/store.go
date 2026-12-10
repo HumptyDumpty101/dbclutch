@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
@@ -17,6 +18,7 @@ import (
 const profileSchemaVersion = 3
 
 var errStaleProfile = errors.New("profile revision no longer current")
+var errPinnedProfile = errors.New("profile is in use by a restore")
 
 const profileColumns = `id, revision, engine, vendor, name, host, port, database_name,
 	username, tls_mode, created_at, updated_at`
@@ -39,6 +41,9 @@ CREATE TABLE profiles (
 
 type Store struct {
 	db *sql.DB
+
+	mu     sync.Mutex
+	pinned map[string]struct{}
 }
 
 // Open initializes the per-user catalog and upgrades its schema before use.
@@ -194,6 +199,11 @@ func (s *Store) save(ctx context.Context, input SaveInput) (Profile, error) {
 			id.String(), EnginePostgreSQL, VendorPostgreSQL, d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode)
 		return scanProfile(row)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, pinned := s.pinned[input.ID]; pinned {
+		return Profile{}, errPinnedProfile
+	}
 	row := s.db.QueryRowContext(ctx, `UPDATE profiles
 		SET name=?, host=?, port=?, database_name=?, username=?, tls_mode=?,
 		revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
@@ -204,4 +214,27 @@ func (s *Store) save(ctx context.Context, input SaveInput) (Profile, error) {
 		return Profile{}, errStaleProfile
 	}
 	return p, err
+}
+
+// PinProfile loads a current revision and prevents edits until the caller releases it.
+func (s *Store) PinProfile(ctx context.Context, id string, revision int) (Profile, func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, pinned := s.pinned[id]; pinned {
+		return Profile{}, nil, errPinnedProfile
+	}
+	profile, err := s.BackupProfile(ctx, id, revision)
+	if err != nil {
+		return Profile{}, nil, err
+	}
+	// A catalog transaction cannot span the potentially long native restore.
+	if s.pinned == nil {
+		s.pinned = make(map[string]struct{})
+	}
+	s.pinned[id] = struct{}{}
+	return profile, sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.pinned, id)
+	}), nil
 }

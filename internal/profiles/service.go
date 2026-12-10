@@ -58,6 +58,8 @@ func (s *Service) SaveProfile(ctx context.Context, input SaveInput) (SaveResult,
 	switch {
 	case errors.Is(err, errStaleProfile):
 		return SaveResult{Errors: []FieldError{{"profile", "This profile changed since it was opened. Reopen it and try again."}}}, nil
+	case errors.Is(err, errPinnedProfile):
+		return SaveResult{Errors: []FieldError{{"profile", "Wait for the restore to finish before editing this profile."}}}, nil
 	case err != nil:
 		return SaveResult{}, errSaveProfile
 	default:

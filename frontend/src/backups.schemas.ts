@@ -1,23 +1,32 @@
 import { z } from "zod";
-import { Phase, Status } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/models";
+import { OperationKind, Phase, Status } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/models";
 
-const postgresPasswordLimit = 4096;
+export const postgresPasswordLimit = 4096;
 export const backupInputSchema = z.object({
   profileId: z.uuidv4(),
   revision: z.int().min(1).max(2 ** 31 - 1),
   password: z.string().min(1).max(postgresPasswordLimit).refine((value) => !/[\x00\r\n]/.test(value)),
 });
 
+export const operationSchema = z.object({
+  id: z.uuidv4(),
+  profileId: z.uuidv4(),
+  sequence: z.int().positive(),
+  archiveId: z.uuidv4().optional(),
+  status: z.enum(Status).exclude(["$zero"]),
+});
+
+export const terminalPhases = [Phase.PhaseCompleted, Phase.PhaseFailed, Phase.PhaseCancelled] as const;
+
 export const operationResultSchema = z.object({
   status: z.enum(Status),
-  operation: z.object({
-    id: z.uuidv4(),
-    profileId: z.uuidv4(),
-    phase: z.enum(Phase).exclude(["$zero"]),
-    sequence: z.int().positive(),
+  operation: operationSchema.extend({
+    kind: z.literal(OperationKind.KindBackup),
+    phase: z.enum([
+      Phase.PhaseQueued, Phase.PhaseDiscovering, Phase.PhaseWriting, Phase.PhaseVerifying,
+      Phase.PhasePublishing, Phase.PhaseCancelling, ...terminalPhases,
+    ]),
     writtenBytes: z.int().nonnegative(),
-    archiveId: z.uuidv4().optional(),
-    status: z.enum(Status).exclude(["$zero"]),
   }).nullish(),
 });
 

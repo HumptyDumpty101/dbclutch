@@ -157,6 +157,79 @@ func TestDumpPathRechecksBytesAndCancellation(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLArchiveServer(t *testing.T) {
+	for _, test := range []struct {
+		label   string
+		engine  Engine
+		vendor  Vendor
+		version string
+		fcv     string
+		allowed bool
+	}{
+		{"same major", PostgreSQL, PostgreSQLCommunity, "17.4", "", true},
+		{"zero patch", PostgreSQL, PostgreSQLCommunity, "17.0", "", true},
+		{"wrong engine", "mysql", PostgreSQLCommunity, "17.4", "", false},
+		{"wrong vendor", PostgreSQL, "other", "17.4", "", false},
+		{"wrong family", PostgreSQL, PostgreSQLCommunity, "16.4", "", false},
+		{"unexpected FCV", PostgreSQL, PostgreSQLCommunity, "17.4", "17.0", false},
+		{"noncanonical patch", PostgreSQL, PostgreSQLCommunity, "17.04", "", false},
+		{"development build", PostgreSQL, PostgreSQLCommunity, "17.4beta2", "", false},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			server, err := postgreSQLArchiveServer(test.engine, test.vendor, test.version, test.fcv)
+			if test.allowed && (err != nil || server.family != PostgreSQL17 || server.Version() != test.version) {
+				t.Fatalf("expected accepted archive patch, got %v", err)
+			}
+			if !test.allowed && !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("expected unsupported archive server, got %v", err)
+			}
+		})
+	}
+}
+
+func TestRestoreProducerCompatibility(t *testing.T) {
+	target := bundles[0]
+	for _, test := range []struct {
+		label  string
+		change func(*Producer)
+	}{
+		{"exact registration", nil},
+		{"unknown bundle", func(producer *Producer) { producer.BundleID = "unregistered" }},
+		{"wrong dump tool", func(producer *Producer) { producer.DumpTool = "pg_restore" }},
+		{"wrong dump patch", func(producer *Producer) { producer.DumpVersion = "17.11" }},
+		{"wrong restore patch", func(producer *Producer) { producer.RestoreVersion = "17.11" }},
+		{"wrong format", func(producer *Producer) { producer.Format = "pg-plain" }},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			producer := Producer{
+				BundleID: target.id, DumpTool: target.dump.name, DumpVersion: target.dump.version,
+				RestoreVersion: target.restore.version, Format: target.format,
+			}
+			if test.change != nil {
+				test.change(&producer)
+			}
+			if acceptsProducer(target, producer) != (test.change == nil) {
+				t.Fatal("unexpected producer compatibility")
+			}
+		})
+	}
+}
+
+func TestRestorePathRechecksBytes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable modes")
+	}
+	pair := testPair(t)
+	path, err := pair.RestorePath(t.Context())
+	if err != nil || path != filepath.Join(pair.root, "bin", "pg_restore") {
+		t.Fatalf("expected absolute pinned restore path, got %v", err)
+	}
+	must(t, os.WriteFile(path, []byte("bbbb"), 0o700))
+	if _, err := pair.RestorePath(t.Context()); !errors.Is(err, ErrUnverified) {
+		t.Fatalf("expected fresh byte validation, got %v", err)
+	}
+}
+
 func TestFrozenIntelPair(t *testing.T) {
 	root := os.Getenv("DBCLUTCH_TEST_INTEL_BUNDLE")
 	if root == "" {

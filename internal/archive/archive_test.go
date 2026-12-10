@@ -82,6 +82,34 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVerifiedPayloadReplay(t *testing.T) {
+	for _, native := range []string{"", strings.Repeat("PGDMP\x00\xff\n", 64<<10)} {
+		data, want := sampleArchive(t, []byte(native))
+		verified, err := VerifyForReplay(t.Context(), bytes.NewReader(data), int64(len(data)), exampleLimits())
+		if err != nil || verified.Manifest() != want {
+			t.Fatalf("VerifyForReplay = %v", err)
+		}
+		reader, err := verified.Open(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, readErr := io.ReadAll(reader)
+		if err := errors.Join(readErr, reader.Close()); err != nil || string(got) != native {
+			t.Fatalf("decoded %d bytes, want %d: %v", len(got), len(native), err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		reader, err = verified.Open(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, readErr = io.ReadAll(reader)
+		if err := errors.Join(readErr, reader.Close()); !errors.Is(err, context.Canceled) || len(got) != 0 {
+			t.Fatalf("canceled replay returned %d bytes, %v", len(got), err)
+		}
+	}
+}
+
 func TestBasename(t *testing.T) {
 	metadata := exampleMetadata()
 	const suffix = "-20261209T050607Z-603fbcc0-a294-4109-bd34-4ff5792f4331.dbclutch"
@@ -344,9 +372,9 @@ func TestVerifyPayload(t *testing.T) {
 				}
 			}
 			contents := fixtureZIP(t, fixtureMember{payloadName, zip.Store, tc.data}, fixtureMember{manifestName, zip.Store, data})
-			_, err := Verify(t.Context(), bytes.NewReader(contents), int64(len(contents)), limits)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Verify = %v, want %v", err, tc.wantErr)
+			verified, err := VerifyForReplay(t.Context(), bytes.NewReader(contents), int64(len(contents)), limits)
+			if verified != nil || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("VerifyForReplay = %v, want %v and no replay handle", err, tc.wantErr)
 			}
 		})
 	}

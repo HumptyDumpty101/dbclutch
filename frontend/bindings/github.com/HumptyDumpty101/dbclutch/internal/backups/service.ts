@@ -17,6 +17,13 @@ export function CancelOperation(id: string): $CancellablePromise<$models.Operati
 }
 
 /**
+ * ConfirmRestore consumes the verified operation's expiring confirmation.
+ */
+export function ConfirmRestore(input: $models.RestoreConfirmation): $CancellablePromise<$models.OperationResult> {
+    return $Call.ByID(1354137647, input);
+}
+
+/**
  * GetOperation returns the latest snapshot for the current or most recent operation.
  */
 export function GetOperation(id: string): $CancellablePromise<$models.OperationResult> {
@@ -28,6 +35,13 @@ export function GetOperation(id: string): $CancellablePromise<$models.OperationR
  */
 export function ListArchives(profileID: string): $CancellablePromise<$models.ArchiveListResult> {
     return $Call.ByID(1541841046, profileID);
+}
+
+/**
+ * PrepareRestore queues verification of a completed backup and the selected saved target.
+ */
+export function PrepareRestore(input: $models.RestoreInput): $CancellablePromise<$models.OperationResult> {
+    return $Call.ByID(2047566942, input);
 }
 
 /**
