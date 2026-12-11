@@ -26,7 +26,7 @@
       <main class="main-pane">
         <div class="content">
           <header class="page-header">
-            <span class="engine">PostgreSQL 17</span>
+            <span id="editor-engine" class="engine">PostgreSQL 17</span>
             <h1 id="editor-heading" tabindex="-1">Add database</h1>
           </header>
 
@@ -45,6 +45,13 @@
             <h2 id="backup-heading">Backup</h2>
             <form id="backup-form" autocomplete="off" novalidate>
               <p id="backup-instructions" class="hint">Enter the database password for this backup. It clears when you start.</p>
+              <div id="backup-mysql-options" hidden>
+                <label class="restore-attestation">
+                  <input id="backup-ddl-pause" type="checkbox" aria-describedby="backup-ddl-hint" disabled>
+                  <span>I have paused schema changes and will keep them paused until the backup finishes.</span>
+                </label>
+                <p id="backup-ddl-hint" class="hint mt-1">Ordinary data writes can continue on InnoDB tables.</p>
+              </div>
               <div class="test-row">
                 <label>Backup password<input id="backup-password" type="password" required maxlength="4096" aria-describedby="backup-instructions"></label>
                 <button type="submit" id="start-backup" class="primary-button">Start backup</button>
@@ -58,6 +65,13 @@
             <fieldset id="profile-fields" disabled>
               <section class="panel" aria-labelledby="connection-heading">
                 <h2 id="connection-heading">Connection settings</h2>
+                <label>Database engine
+                  <select id="engine" aria-describedby="engine-description">
+                    <option value="postgresql">PostgreSQL 17</option>
+                    <option value="mysql">Oracle MySQL 8.4 LTS</option>
+                  </select>
+                </label>
+                <p id="engine-description" class="hint" hidden>The engine is fixed for a saved database.</p>
                 <label>Connection name<input id="name" required maxlength="160" placeholder="e.g. Reporting warehouse"></label>
                 <div class="field-grid host-grid">
                   <label>Host<input id="host" required maxlength="253" placeholder="db.example.com" spellcheck="false" autocapitalize="none"></label>
@@ -74,6 +88,10 @@
                   </select>
                 </label>
                 <p id="tls-description" class="hint">Uses system-trusted certificates. Unencrypted mode requires a loopback IP.</p>
+                <label id="mysql-ca-field" hidden>Public CA certificates (PEM)
+                  <textarea id="caPem" rows="4" maxlength="65536" spellcheck="false" autocapitalize="none" aria-describedby="mysql-ca-description" disabled></textarea>
+                  <span id="mysql-ca-description" class="hint font-normal">Paste the public CA certificates that sign the server’s TLS certificate. Use the hostname on its certificate.</span>
+                </label>
               </section>
 
               <section class="panel test-panel" aria-labelledby="test-heading">
@@ -110,7 +128,7 @@
         <p id="restore-archive" class="archive-filename"></p>
         <form id="restore-form" autocomplete="off" novalidate>
           <label>Search saved databases
-            <input id="restore-search" type="search" placeholder="Name, host, or database" autocomplete="off" autofocus>
+            <input id="restore-search" type="search" placeholder="Name, host, database, or engine" autocomplete="off" autofocus>
           </label>
           <fieldset>
             <legend class="text-sm font-semibold">Destination database</legend>
@@ -138,13 +156,14 @@
             <dt>Confirmation expires</dt>
             <dd><time id="restore-expiry"></time></dd>
           </dl>
+          <p id="restore-mysql-risk" class="notice" hidden>MySQL can commit changes during restore. Failure or cancellation can leave changes in the destination. Retry only with a fresh, empty database.</p>
           <label class="restore-attestation">
             <input id="restore-trust-source" type="checkbox">
             <span>I trust this source and the SQL in its archive.</span>
           </label>
           <label class="restore-attestation">
             <input id="restore-exclusive-target" type="checkbox">
-            <span>I control this empty destination exclusively and will keep its direct endpoint stable and free of other writers and schema changes until the restore finishes.</span>
+            <span>I control this empty destination exclusively and will keep its direct endpoint stable and free of other writers and schema changes until the restore finishes.<span id="restore-mysql-account" hidden> I will keep the restore account and its grants unchanged.</span></span>
           </label>
           <div class="restore-actions">
             <button id="change-restore-target" class="secondary-button" type="button">Change destination</button>
@@ -154,6 +173,7 @@
         <p id="restore-progress" class="hint empty:hidden" role="status"></p>
         <p id="restore-bytes" class="hint empty:hidden"></p>
         <p id="restore-notice" class="notice" role="status"></p>
+        <p id="restore-cleanup-warning" class="notice empty:hidden" role="status"></p>
         <div class="restore-actions">
           <button id="cancel-restore" class="secondary-button" type="button">Cancel</button>
         </div>

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
+	"github.com/HumptyDumpty101/dbclutch/internal/mysql"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 	"github.com/HumptyDumpty101/dbclutch/internal/tooling"
@@ -28,28 +29,29 @@ const (
 type Status string
 
 const (
-	StatusOK             Status = "ok"
-	StatusInvalid        Status = "invalid"
-	StatusNotFound       Status = "not_found"
-	StatusBusy           Status = "busy"
-	StatusProfileChanged Status = "profile_changed"
-	StatusUnsupported    Status = "unsupported"
-	StatusTools          Status = "tools_unavailable"
-	StatusAuthentication Status = "authentication"
-	StatusTLS            Status = "tls"
-	StatusConnection     Status = "connection"
-	StatusVisibility     Status = "visibility"
-	StatusScope          Status = "scope"
-	StatusSource         Status = "source"
-	StatusDump           Status = "dump"
-	StatusStorage        Status = "storage"
-	StatusIntegrity      Status = "integrity"
-	StatusLimit          Status = "limit"
-	StatusCollision      Status = "collision"
-	StatusRecovery       Status = "recovery_required"
-	StatusInterrupted    Status = "interrupted"
-	StatusTimeout        Status = "timeout"
-	StatusCancelled      Status = "cancelled"
+	StatusOK               Status = "ok"
+	StatusInvalid          Status = "invalid"
+	StatusNotFound         Status = "not_found"
+	StatusBusy             Status = "busy"
+	StatusProfileChanged   Status = "profile_changed"
+	StatusUnsupported      Status = "unsupported"
+	StatusTools            Status = "tools_unavailable"
+	StatusAuthentication   Status = "authentication"
+	StatusTLS              Status = "tls"
+	StatusConnection       Status = "connection"
+	StatusVisibility       Status = "visibility"
+	StatusDDLPauseRequired Status = "ddl_pause_required"
+	StatusScope            Status = "scope"
+	StatusSource           Status = "source"
+	StatusDump             Status = "dump"
+	StatusStorage          Status = "storage"
+	StatusIntegrity        Status = "integrity"
+	StatusLimit            Status = "limit"
+	StatusCollision        Status = "collision"
+	StatusRecovery         Status = "recovery_required"
+	StatusInterrupted      Status = "interrupted"
+	StatusTimeout          Status = "timeout"
+	StatusCancelled        Status = "cancelled"
 )
 
 type Phase string
@@ -74,9 +76,10 @@ const (
 )
 
 type BackupInput struct {
-	ProfileID string `json:"profileId"`
-	Revision  int    `json:"revision"`
-	Password  string `json:"password"`
+	ProfileID         string `json:"profileId"`
+	Revision          int    `json:"revision"`
+	Password          string `json:"password"`
+	DDLPauseConfirmed bool   `json:"ddlPauseConfirmed"`
 }
 
 type Operation struct {
@@ -105,15 +108,25 @@ type ArchiveListResult struct {
 	Archives []profiles.ArchiveSummary `json:"archives"`
 }
 
-type preparedBackup interface {
+type backupStream interface {
 	Source() archive.Source
 	Producer() archive.Producer
-	Identity() postgres.Identity
 	Produce(context.Context, io.Writer) error
 	Close()
 }
 
+type preparedBackup interface {
+	backupStream
+	Identity() postgres.Identity
+}
+
+type preparedMySQLBackup interface {
+	backupStream
+	Identity() mysql.Identity
+}
+
 type prepareBackup func(context.Context, string, profiles.Endpoint, string) (preparedBackup, error)
+type prepareMySQLBackup func(context.Context, string, profiles.Endpoint, string) (preparedMySQLBackup, error)
 
 type Manager struct {
 	owner       *os.File
@@ -127,8 +140,11 @@ type Service struct {
 	journal         *journal
 	bundleRoot      string
 	prepare         prepareBackup
+	prepareMySQL    prepareMySQLBackup
 	inspectTarget   inspectRestoreTarget
+	inspectMySQL    inspectMySQLTarget
 	restoreNative   runNativeRestore
+	restoreMySQL    runMySQLRestore
 	confirmationTTL time.Duration
 	now             func() time.Time
 	newID           func() (uuid.UUID, error)
@@ -175,12 +191,20 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 		journal: j, bundleRoot: bundleRoot, now: time.Now, newID: uuid.NewRandom,
 		confirmationTTL: restoreConfirmationTTL,
 		inspectTarget:   postgres.InspectRestoreTarget,
+		inspectMySQL:    mysql.InspectRestoreTarget,
 		restoreNative: func(ctx context.Context, root string, request postgres.RestoreRequest, password string,
 			target postgres.RestoreTarget, payload io.Reader) (postgres.RestoreOutcome, error) {
 			return postgres.Restore(ctx, root, credentials, request, password, target, payload)
 		},
+		restoreMySQL: func(ctx context.Context, root string, request mysql.RestoreRequest, password string,
+			target mysql.RestoreTarget, payload io.Reader) (mysql.RestoreOutcome, error) {
+			return mysql.Restore(ctx, root, credentials, request, password, target, payload)
+		},
 		prepare: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedBackup, error) {
 			return postgres.PrepareBackup(ctx, root, credentials, endpoint, password)
+		},
+		prepareMySQL: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedMySQLBackup, error) {
+			return mysql.PrepareBackup(ctx, root, credentials, endpoint, password)
 		},
 	}
 	return &Manager{owner: owner, credentials: credentials, service: service}, nil
@@ -406,25 +430,25 @@ func classify(err error) Status {
 		return StatusTimeout
 	case errors.Is(err, profiles.ErrProfileChanged):
 		return StatusProfileChanged
-	case errors.Is(err, postgres.ErrInput):
+	case errors.Is(err, postgres.ErrInput), errors.Is(err, mysql.ErrInput):
 		return StatusInvalid
 	case errors.Is(err, tooling.ErrUnsupported):
 		return StatusUnsupported
 	case errors.Is(err, tooling.ErrUnverified):
 		return StatusTools
-	case errors.Is(err, postgres.ErrAuthentication):
+	case errors.Is(err, postgres.ErrAuthentication), errors.Is(err, mysql.ErrAuthentication):
 		return StatusAuthentication
-	case errors.Is(err, postgres.ErrTLS):
+	case errors.Is(err, postgres.ErrTLS), errors.Is(err, mysql.ErrTLS):
 		return StatusTLS
-	case errors.Is(err, postgres.ErrConnection):
+	case errors.Is(err, postgres.ErrConnection), errors.Is(err, mysql.ErrConnection):
 		return StatusConnection
-	case errors.Is(err, postgres.ErrVisibility):
+	case errors.Is(err, postgres.ErrVisibility), errors.Is(err, mysql.ErrVisibility):
 		return StatusVisibility
-	case errors.Is(err, postgres.ErrScope):
+	case errors.Is(err, postgres.ErrScope), errors.Is(err, mysql.ErrScope):
 		return StatusScope
-	case errors.Is(err, postgres.ErrIdentity), errors.Is(err, postgres.ErrSnapshot):
+	case errors.Is(err, postgres.ErrIdentity), errors.Is(err, postgres.ErrSnapshot), errors.Is(err, mysql.ErrIdentity):
 		return StatusSource
-	case errors.Is(err, postgres.ErrDump):
+	case errors.Is(err, postgres.ErrDump), errors.Is(err, mysql.ErrDump):
 		return StatusDump
 	case errors.Is(err, archive.ErrLimit):
 		return StatusLimit

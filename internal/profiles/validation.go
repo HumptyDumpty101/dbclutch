@@ -26,7 +26,18 @@ var (
 
 func validateSave(input *SaveInput) []FieldError {
 	input.Details.Name = strings.TrimSpace(input.Details.Name)
-	issues := validateEndpoint(&input.Details.Endpoint)
+	if input.Engine == "" && input.Vendor == "" {
+		input.Engine, input.Vendor = EnginePostgreSQL, VendorPostgreSQL
+	}
+	var issues []FieldError
+	switch {
+	case input.Engine == EnginePostgreSQL && input.Vendor == VendorPostgreSQL:
+		issues = validateEndpoint(&input.Details.Endpoint)
+	case input.Engine == EngineMySQL && input.Vendor == VendorOracle:
+		issues, _ = validateMySQLEndpoint(&input.Details.Endpoint) // Saving needs only the canonical PEM.
+	default:
+		issues = append(issues, FieldError{"engine", "Choose a supported database engine."})
+	}
 	name := input.Details.Name
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxProfileName || strings.ContainsFunc(name, unicode.IsControl) {
 		issues = append(issues, FieldError{"name", "Enter a connection name with 1 to 80 characters."})
@@ -46,8 +57,31 @@ func validateSave(input *SaveInput) []FieldError {
 }
 
 func validateEndpoint(endpoint *Endpoint) []FieldError {
-	var issues []FieldError
+	issues := validateAddress(endpoint)
+	if !entityName.MatchString(endpoint.Database) {
+		issues = append(issues, FieldError{"database", "Use 1 to 63 letters, digits, underscores, periods or hyphens. Start with a letter, digit or underscore."})
+	}
+	if !username.MatchString(endpoint.Username) {
+		issues = append(issues, FieldError{"username", "Use 1 to 63 letters, digits, underscores, periods, hyphens or @. Start with a letter, digit or underscore."})
+	}
+	switch endpoint.TLSMode {
+	case TLSVerifyFull:
+	case TLSLocalOnly:
+		address, ipError := netip.ParseAddr(endpoint.Host)
+		if ipError != nil || address.Zone() != "" || !address.IsLoopback() {
+			issues = append(issues, FieldError{"tlsMode", "Unencrypted connections require a loopback IP address such as 127.0.0.1 or ::1."})
+		}
+	default:
+		issues = append(issues, FieldError{"tlsMode", "Choose a valid TLS setting."})
+	}
+	if endpoint.CAPEM != "" {
+		issues = append(issues, FieldError{"caPem", "Clear the MySQL CA certificates for a PostgreSQL connection."})
+	}
+	return issues
+}
 
+func validateAddress(endpoint *Endpoint) []FieldError {
+	var issues []FieldError
 	host := strings.ToLower(strings.TrimSpace(endpoint.Host))
 	address, ipError := netip.ParseAddr(host)
 	switch {
@@ -58,24 +92,8 @@ func validateEndpoint(endpoint *Endpoint) []FieldError {
 	default:
 		issues = append(issues, FieldError{"host", "Enter a DNS hostname or an IP address without a port."})
 	}
-
 	if endpoint.Port < 1 || endpoint.Port > maxPort {
 		issues = append(issues, FieldError{"port", "Enter a whole-number port from 1 to 65535."})
-	}
-	if !entityName.MatchString(endpoint.Database) {
-		issues = append(issues, FieldError{"database", "Use 1 to 63 letters, digits, underscores, periods or hyphens. Start with a letter, digit or underscore."})
-	}
-	if !username.MatchString(endpoint.Username) {
-		issues = append(issues, FieldError{"username", "Use 1 to 63 letters, digits, underscores, periods, hyphens or @. Start with a letter, digit or underscore."})
-	}
-	switch endpoint.TLSMode {
-	case TLSVerifyFull:
-	case TLSLocalOnly:
-		if ipError != nil || address.Zone() != "" || !address.IsLoopback() {
-			issues = append(issues, FieldError{"tlsMode", "Unencrypted connections require a loopback IP address such as 127.0.0.1 or ::1."})
-		}
-	default:
-		issues = append(issues, FieldError{"tlsMode", "Choose a valid TLS setting."})
 	}
 	return issues
 }

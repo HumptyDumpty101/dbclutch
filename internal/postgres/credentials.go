@@ -13,12 +13,15 @@ import (
 const (
 	credentialDir = ".postgres-credentials"
 	jobPrefix     = "pgdump-"
+	mysqlPrefix   = "mysql-"
 	jobMarker     = ".dbclutch-owner"
 	passfileName  = "passfile"
 	rootsName     = "roots.pem"
+	optionsName   = "client.cnf"
+	emptyName     = "empty"
 )
 
-// CredentialStore stages native PostgreSQL credentials while its caller holds exclusive ownership of the app data root.
+// CredentialStore stages native credentials while its caller holds exclusive ownership of the app data root.
 type CredentialStore struct {
 	root *os.Root
 }
@@ -93,8 +96,7 @@ func (store *CredentialStore) recoverJobs(list *os.File) error {
 	for {
 		names, err := list.Readdirnames(32)
 		for _, name := range names {
-			id, err := uuid.Parse(strings.TrimPrefix(name, jobPrefix))
-			if err != nil || id.Version() != 4 || name != jobPrefix+id.String() {
+			if !validCredentialJob(name, jobPrefix) && !validCredentialJob(name, mysqlPrefix) {
 				continue
 			}
 			dir, expected, err := openCredentialDir(store.root, name)
@@ -102,7 +104,7 @@ func (store *CredentialStore) recoverJobs(list *os.File) error {
 				return err
 			}
 			if dir != nil {
-				if err := store.cleanJob(name, dir, expected); err != nil {
+				if err := store.cleanJob(name, dir, expected, false); err != nil {
 					return err
 				}
 			}
@@ -116,12 +118,42 @@ func (store *CredentialStore) recoverJobs(list *os.File) error {
 	}
 }
 
+func validCredentialJob(name, prefix string) bool {
+	id, err := uuid.Parse(strings.TrimPrefix(name, prefix))
+	return err == nil && id.Version() == 4 && name == prefix+id.String()
+}
+
 func markerContents(name string) string {
+	if strings.HasPrefix(name, mysqlPrefix) {
+		return "dbclutch mysql credentials v1\n" + name + "\n"
+	}
 	return "dbclutch pgdump credentials v1\n" + name + "\n"
 }
 
 func (store *CredentialStore) withJob(passfile string, roots []byte, run func(string) error) (result error) {
-	dir, cleanup, err := store.createJob()
+	return store.withNativeJob(jobPrefix, passfileName, passfile, roots, run)
+}
+
+// MySQLCredentialPaths are confined to the marked owner-only staging directory.
+type MySQLCredentialPaths struct {
+	Directory, Options, Roots, Empty string
+}
+
+// WithMySQLJob stages a client option file and CA roots under the app's ownership lock.
+func (store *CredentialStore) WithMySQLJob(options string, roots []byte, run func(MySQLCredentialPaths) error) error {
+	if store == nil || len(roots) == 0 || run == nil {
+		return ErrCredentials
+	}
+	return store.withNativeJob(mysqlPrefix, optionsName, options, roots, func(dir string) error {
+		return run(MySQLCredentialPaths{
+			Directory: dir, Options: filepath.Join(dir, optionsName),
+			Roots: filepath.Join(dir, rootsName), Empty: filepath.Join(dir, emptyName),
+		})
+	})
+}
+
+func (store *CredentialStore) withNativeJob(prefix, secretName, secret string, roots []byte, run func(string) error) (result error) {
+	dir, cleanup, err := store.createJob(prefix)
 	if err != nil {
 		return ErrCredentials
 	}
@@ -130,7 +162,16 @@ func (store *CredentialStore) withJob(passfile string, roots []byte, run func(st
 			result = errors.Join(result, ErrCredentials)
 		}
 	}()
-	if err := writeCredential(dir, passfileName, []byte(passfile)); err != nil {
+	if prefix == mysqlPrefix {
+		if err := dir.Mkdir(emptyName, 0o700); err != nil {
+			return ErrCredentials
+		}
+		empty, _, err := openCredentialDir(dir, emptyName)
+		if err != nil || empty == nil || empty.Close() != nil {
+			return ErrCredentials
+		}
+	}
+	if err := writeCredential(dir, secretName, []byte(secret)); err != nil {
 		return ErrCredentials
 	}
 	if len(roots) > 0 {
@@ -141,7 +182,7 @@ func (store *CredentialStore) withJob(passfile string, roots []byte, run func(st
 	return run(dir.Name())
 }
 
-func (store *CredentialStore) createJob() (*os.Root, func() error, error) {
+func (store *CredentialStore) createJob(prefix string) (*os.Root, func() error, error) {
 	// The staging root can outlive many jobs, so check its privacy on each use.
 	if private, err := checkCredentialDir(store.root, nil); err != nil || !private {
 		return nil, nil, ErrCredentials
@@ -150,7 +191,7 @@ func (store *CredentialStore) createJob() (*os.Root, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	name := jobPrefix + id.String()
+	name := prefix + id.String()
 	if err := store.root.Mkdir(name, 0o700); err != nil {
 		return nil, nil, err
 	}
@@ -163,13 +204,19 @@ func (store *CredentialStore) createJob() (*os.Root, func() error, error) {
 	if err := writeCredential(dir, jobMarker, []byte(markerContents(name))); err != nil {
 		return nil, nil, errors.Join(err, dir.Close())
 	}
-	return dir, func() error { return store.cleanJob(name, dir, expected) }, nil
+	return dir, func() error { return store.cleanJob(name, dir, expected, prefix == mysqlPrefix) }, nil
 }
 
-func (store *CredentialStore) cleanJob(name string, dir *os.Root, expected os.FileInfo) error {
+func (store *CredentialStore) cleanJob(name string, dir *os.Root, expected os.FileInfo, strict bool) error {
 	empty, err := cleanCredentialFiles(name, dir)
-	if err := errors.Join(err, dir.Close()); err != nil || !empty {
+	if err := errors.Join(err, dir.Close()); err != nil {
 		return err
+	}
+	if !empty {
+		if strict {
+			return ErrCredentials
+		}
+		return nil
 	}
 	return removeCredentialEntry(store.root, name, expected)
 }
@@ -186,13 +233,28 @@ func cleanCredentialFiles(name string, dir *os.Root) (bool, error) {
 	}
 
 	// Leave the marker until secrets are gone so recovery can retry after another exit.
-	for _, filename := range []string{passfileName, rootsName} {
+	secretName := passfileName
+	if strings.HasPrefix(name, mysqlPrefix) {
+		secretName = optionsName
+	}
+	for _, filename := range []string{secretName, rootsName} {
 		file, expected, err := openCredentialFile(dir, filename)
 		if err != nil {
 			return false, err
 		}
 		if file != nil {
 			if err := errors.Join(file.Close(), removeCredentialEntry(dir, filename, expected)); err != nil {
+				return false, err
+			}
+		}
+	}
+	if secretName == optionsName {
+		empty, info, err := openCredentialDir(dir, emptyName)
+		if err != nil {
+			return false, err
+		}
+		if empty != nil {
+			if err := errors.Join(empty.Close(), removeCredentialEntry(dir, emptyName, info)); err != nil {
 				return false, err
 			}
 		}

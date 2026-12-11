@@ -298,7 +298,8 @@ func TestRestoreServiceNeedsReadyCatalogAndMatchingManifestTime(t *testing.T) {
 	entry := profiles.ArchiveReservation{
 		ID: fixtureArchive, ProfileID: fixture.source.ID, ProfileRevision: fixture.source.Revision,
 		Basename: basename, PartialName: partialName(fixtureArchive), CreatedAtUTC: fixtureTime().Format(catalogTime),
-		ClusterFingerprint: origin.ClusterFingerprint, DatabaseOID: origin.DatabaseOID,
+		ArchiveIdentity: profiles.ArchiveIdentity{Engine: profiles.EnginePostgreSQL, Vendor: profiles.VendorPostgreSQL,
+			ClusterFingerprint: origin.ClusterFingerprint, DatabaseOID: origin.DatabaseOID},
 	}
 	if err := fixture.store.ReserveArchive(t.Context(), entry); err != nil {
 		t.Fatal(err)

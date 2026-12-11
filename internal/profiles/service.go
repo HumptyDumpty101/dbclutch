@@ -69,9 +69,26 @@ func (s *Service) SaveProfile(ctx context.Context, input SaveInput) (SaveResult,
 
 // TestConnection uses the password once and returns only a classified outcome.
 func (s *Service) TestConnection(ctx context.Context, endpoint Endpoint, password string) ConnectionResult {
-	issues := validateEndpoint(&endpoint)
-	if password == "" || len(password) > maxPasswordBytes || !utf8.ValidString(password) || strings.ContainsRune(password, 0) {
-		issues = append(issues, FieldError{"password", "Enter a password of up to 4096 UTF-8 bytes."})
+	return s.testConnection(ctx, EnginePostgreSQL, endpoint, password)
+}
+
+// TestMySQLConnection uses the password once to check a verified Oracle MySQL connection.
+func (s *Service) TestMySQLConnection(ctx context.Context, endpoint Endpoint, password string) ConnectionResult {
+	return s.testConnection(ctx, EngineMySQL, endpoint, password)
+}
+
+func (s *Service) testConnection(ctx context.Context, engine Engine, endpoint Endpoint, password string) ConnectionResult {
+	var issues []FieldError
+	if engine == EngineMySQL {
+		issues, _ = validateMySQLEndpoint(&endpoint) // The database initializer validates the trust pool too.
+		if !validMySQLPassword(password) {
+			issues = append(issues, FieldError{"password", "Enter a single-line password of up to 4096 UTF-8 bytes."})
+		}
+	} else {
+		issues = validateEndpoint(&endpoint)
+		if !validPassword(password) {
+			issues = append(issues, FieldError{"password", "Enter a password of up to 4096 UTF-8 bytes."})
+		}
 	}
 	if len(issues) != 0 {
 		return ConnectionResult{Status: ConnectionInvalid, Errors: issues}
@@ -86,9 +103,16 @@ func (s *Service) TestConnection(ctx context.Context, endpoint Endpoint, passwor
 
 	ctx, cancel := context.WithTimeout(ctx, connectionTimeout)
 	defer cancel()
+	if engine == EngineMySQL {
+		return probeMySQL(ctx, endpoint, password)
+	}
 	config, err := postgresConfig(endpoint, password)
 	if err != nil {
 		return ConnectionResult{Status: ConnectionUnavailable}
 	}
 	return probePostgres(ctx, config)
+}
+
+func validPassword(password string) bool {
+	return password != "" && len(password) <= maxPasswordBytes && utf8.ValidString(password) && !strings.ContainsRune(password, 0)
 }

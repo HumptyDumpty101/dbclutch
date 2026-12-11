@@ -168,7 +168,10 @@ func TestJournalCrashFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.reserve(ctx, profile, entry, prepared); err != nil {
+	origin := prepared.Identity()
+	identity := profiles.ArchiveIdentity{Engine: profile.Engine, Vendor: profile.Vendor,
+		ClusterFingerprint: origin.ClusterFingerprint, DatabaseOID: origin.DatabaseOID}
+	if err := service.reserve(ctx, profile, entry, identity); err != nil {
 		t.Fatal(err)
 	}
 	exitAt(stage, "reserved")

@@ -8,6 +8,8 @@ type TLSMode string
 const (
 	EnginePostgreSQL Engine  = "postgresql"
 	VendorPostgreSQL Vendor  = "postgresql"
+	EngineMySQL      Engine  = "mysql"
+	VendorOracle     Vendor  = "oracle"
 	TLSVerifyFull    TLSMode = "verify-full"
 	TLSLocalOnly     TLSMode = "local-only"
 )
@@ -18,6 +20,7 @@ type Endpoint struct {
 	Database string  `json:"database"`
 	Username string  `json:"username"`
 	TLSMode  TLSMode `json:"tlsMode"`
+	CAPEM    string  `json:"caPem,omitempty"`
 }
 
 type Details struct {
@@ -39,6 +42,8 @@ type SaveInput struct {
 	ID       string  `json:"id"`
 	Revision int     `json:"revision"`
 	Details  Details `json:"details"`
+	Engine   Engine  `json:"engine,omitempty"`
+	Vendor   Vendor  `json:"vendor,omitempty"`
 }
 
 type FieldError struct {

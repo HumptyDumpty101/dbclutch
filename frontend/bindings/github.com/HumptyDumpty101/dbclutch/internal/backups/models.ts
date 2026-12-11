@@ -14,6 +14,7 @@ export interface BackupInput {
     "profileId": string;
     "revision": number;
     "password": string;
+    "ddlPauseConfirmed": boolean;
 }
 
 export interface Operation {
@@ -91,6 +92,7 @@ export enum RestoreOutcome {
     RestoreNotStarted = "not_started",
     RestoreApplied = "applied",
     RestoreRolledBack = "rolled_back",
+    RestorePossiblePartial = "possible_partial",
     RestoreUnknown = "unknown",
 };
 
@@ -125,6 +127,7 @@ export enum Status {
     StatusTLS = "tls",
     StatusConnection = "connection",
     StatusVisibility = "visibility",
+    StatusDDLPauseRequired = "ddl_pause_required",
     StatusScope = "scope",
     StatusSource = "source",
     StatusDump = "dump",
@@ -150,5 +153,6 @@ export enum Status {
     StatusSnapshotSpace = "snapshot_space",
     StatusRestoreFailed = "restore_failed",
     StatusRestoreRolledBack = "restore_rolled_back",
+    StatusRestorePossiblePartial = "restore_possible_partial",
     StatusRestoreUnknown = "restore_unknown",
 };

@@ -6,7 +6,7 @@ import (
 	"errors"
 )
 
-const createArchives = `
+const createArchiveJournal = `
 CREATE TABLE archives (
 	id TEXT PRIMARY KEY NOT NULL,
 	profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE RESTRICT,
@@ -18,19 +18,55 @@ CREATE TABLE archives (
 	state TEXT NOT NULL DEFAULT 'writing' CHECK (state IN ('writing', 'staged', 'ready', 'failed')),
 	size_bytes INTEGER NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
 	sha256 TEXT NOT NULL DEFAULT '',
-	cluster_fingerprint TEXT NOT NULL CHECK (length(cluster_fingerprint) = 64),
-	database_oid INTEGER NOT NULL CHECK (database_oid BETWEEN 1 AND 4294967295),
 	failure_code TEXT NOT NULL DEFAULT '',
+	engine TEXT NOT NULL,
+	vendor TEXT NOT NULL,
+	cluster_fingerprint TEXT,
+	database_oid INTEGER,
+	server_fingerprint TEXT,
+	lower_case_table_names INTEGER,
+	CHECK (
+		(engine = 'postgresql' AND vendor = 'postgresql' AND
+			cluster_fingerprint IS NOT NULL AND length(cluster_fingerprint) = 64 AND
+			database_oid IS NOT NULL AND database_oid BETWEEN 1 AND 4294967295 AND
+			server_fingerprint IS NULL AND lower_case_table_names IS NULL)
+		OR
+		(engine = 'mysql' AND vendor = 'oracle' AND cluster_fingerprint IS NULL AND database_oid IS NULL AND
+			server_fingerprint IS NOT NULL AND length(server_fingerprint) = 64 AND
+			length(CAST(server_fingerprint AS BLOB)) = 64 AND
+			server_fingerprint NOT GLOB '*[^0-9a-f]*' AND server_fingerprint != printf('%064d', 0) AND
+			lower_case_table_names IS NOT NULL AND lower_case_table_names BETWEEN 0 AND 2)
+	),
 	UNIQUE (profile_id, basename),
 	UNIQUE (profile_id, partial_name),
 	CHECK (state NOT IN ('staged', 'ready') OR (size_bytes > 0 AND length(sha256) = 64)),
 	CHECK (state != 'staged' OR partial_key != ''),
 	CHECK ((state = 'failed') = (failure_code != ''))
 ) STRICT;
+`
+
+const archiveIndexes = `
 CREATE INDEX archives_profile_ready ON archives(profile_id, created_at_utc DESC, id) WHERE state = 'ready';
 CREATE INDEX archives_recovery ON archives(id)
 	WHERE state IN ('writing', 'staged') OR partial_key != '';
 `
+
+// Keep the archive's origin tied to the backup-time profile even when that profile is edited.
+const archiveIdentityTrigger = `
+CREATE TRIGGER archives_identity_immutable BEFORE UPDATE OF profile_id, profile_revision, engine, vendor,
+	cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names ON archives
+BEGIN
+	SELECT RAISE(ABORT, 'archive identity is immutable');
+END;
+`
+
+const migrateArchiveJournal = `ALTER TABLE archives RENAME TO legacy_archives;` + createArchiveJournal + `
+INSERT INTO archives (id, profile_id, profile_revision, basename, partial_name, partial_key, created_at_utc, state,
+	size_bytes, sha256, failure_code, engine, vendor, cluster_fingerprint, database_oid)
+SELECT id, profile_id, profile_revision, basename, partial_name, partial_key, created_at_utc, state,
+	size_bytes, sha256, failure_code, 'postgresql', 'postgresql', cluster_fingerprint, database_oid FROM legacy_archives;
+DROP TABLE legacy_archives;
+` + archiveIndexes + archiveIdentityTrigger
 
 type ArchiveState string
 
@@ -42,14 +78,23 @@ const (
 )
 
 type ArchiveReservation struct {
-	ID                 string
-	ProfileID          string
-	ProfileRevision    int
-	Basename           string
-	PartialName        string
-	CreatedAtUTC       string
-	ClusterFingerprint string
-	DatabaseOID        uint32
+	ID              string
+	ProfileID       string
+	ProfileRevision int
+	Basename        string
+	PartialName     string
+	CreatedAtUTC    string
+	ArchiveIdentity
+}
+
+// ArchiveIdentity carries the private, vendor-specific identity pinned during backup.
+type ArchiveIdentity struct {
+	Engine              Engine
+	Vendor              Vendor
+	ClusterFingerprint  string
+	DatabaseOID         uint32
+	ServerFingerprint   string
+	LowerCaseTableNames int
 }
 
 type ArchiveRecovery struct {
@@ -77,23 +122,25 @@ var ErrArchiveNotReady = errors.New("backup is absent or unavailable for restore
 var errArchiveTransition = errors.New("archive journal transition is no longer current")
 
 type RestoreArchive struct {
-	ID                 string
-	ProfileID          string
-	Basename           string
-	CreatedAtUTC       string
-	SizeBytes          int64
-	SHA256             string
-	ClusterFingerprint string
-	DatabaseOID        uint32
+	ID           string
+	ProfileID    string
+	Basename     string
+	CreatedAtUTC string
+	SizeBytes    int64
+	SHA256       string
+	ArchiveIdentity
 }
 
 // ReadyArchive loads a completed backup and its immutable restore identity.
 func (s *Store) ReadyArchive(ctx context.Context, id string) (RestoreArchive, error) {
 	var entry RestoreArchive
 	err := s.db.QueryRowContext(ctx, `SELECT id, profile_id, basename, created_at_utc, size_bytes,
-		sha256, cluster_fingerprint, database_oid FROM archives WHERE id=? AND state='ready'`, id).
+		sha256, engine, vendor, coalesce(cluster_fingerprint,''), coalesce(database_oid,0),
+		coalesce(server_fingerprint,''), CASE WHEN engine='mysql' THEN lower_case_table_names ELSE 0 END
+		FROM archives WHERE id=? AND state='ready'`, id).
 		Scan(&entry.ID, &entry.ProfileID, &entry.Basename, &entry.CreatedAtUTC, &entry.SizeBytes,
-			&entry.SHA256, &entry.ClusterFingerprint, &entry.DatabaseOID)
+			&entry.SHA256, &entry.Engine, &entry.Vendor, &entry.ClusterFingerprint, &entry.DatabaseOID,
+			&entry.ServerFingerprint, &entry.LowerCaseTableNames)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RestoreArchive{}, ErrArchiveNotReady
 	}
@@ -113,10 +160,14 @@ func (s *Store) BackupProfile(ctx context.Context, id string, revision int) (Pro
 // ReserveArchive binds a journal entry to the live source identity and selected profile revision.
 func (s *Store) ReserveArchive(ctx context.Context, entry ArchiveReservation) error {
 	result, err := s.db.ExecContext(ctx, `INSERT INTO archives
-		(id, profile_id, profile_revision, basename, partial_name, created_at_utc, cluster_fingerprint, database_oid)
-		SELECT ?, id, revision, ?, ?, ?, ?, ? FROM profiles WHERE id=? AND revision=?`,
+		(id, profile_id, profile_revision, basename, partial_name, created_at_utc, engine, vendor,
+		cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names)
+		SELECT ?, id, revision, ?, ?, ?, engine, vendor, nullif(?,''), nullif(?,0), nullif(?,''),
+			CASE WHEN engine='postgresql' AND ?=0 THEN NULL ELSE ? END
+		FROM profiles WHERE id=? AND revision=? AND engine=? AND vendor=?`,
 		entry.ID, entry.Basename, entry.PartialName, entry.CreatedAtUTC, entry.ClusterFingerprint,
-		entry.DatabaseOID, entry.ProfileID, entry.ProfileRevision)
+		entry.DatabaseOID, entry.ServerFingerprint, entry.LowerCaseTableNames, entry.LowerCaseTableNames,
+		entry.ProfileID, entry.ProfileRevision, entry.Engine, entry.Vendor)
 	return changedRow(result, err, ErrProfileChanged)
 }
 

@@ -43,6 +43,7 @@ export interface Endpoint {
     "database": string;
     "username": string;
     "tlsMode": TLSMode;
+    "caPem"?: string;
 }
 
 /**
@@ -55,6 +56,7 @@ export enum Engine {
     $zero = "",
 
     EnginePostgreSQL = "postgresql",
+    EngineMySQL = "mysql",
 };
 
 export interface FieldError {
@@ -76,6 +78,8 @@ export interface SaveInput {
     "id": string;
     "revision": number;
     "details": Details;
+    "engine"?: Engine;
+    "vendor"?: Vendor;
 }
 
 export interface SaveResult {
@@ -100,4 +104,5 @@ export enum Vendor {
     $zero = "",
 
     VendorPostgreSQL = "postgresql",
+    VendorOracle = "oracle",
 };

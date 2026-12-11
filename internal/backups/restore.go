@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
+	"github.com/HumptyDumpty101/dbclutch/internal/mysql"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
+	"github.com/HumptyDumpty101/dbclutch/internal/tooling"
 	"github.com/google/uuid"
 )
 
@@ -24,29 +26,31 @@ const (
 )
 
 const (
-	StatusConfirmationRequired Status = "confirmation_required"
-	StatusConfirmationExpired  Status = "confirmation_expired"
-	StatusTargetChanged        Status = "target_changed"
-	StatusTargetSource         Status = "target_source"
-	StatusTargetOwner          Status = "target_owner"
-	StatusTargetReadOnly       Status = "target_read_only"
-	StatusTargetLocale         Status = "target_locale"
-	StatusTargetNotEmpty       Status = "target_not_empty"
-	StatusTargetBusy           Status = "target_busy"
-	StatusTargetIdentity       Status = "target_identity"
-	StatusSnapshotSpace        Status = "snapshot_space"
-	StatusRestoreFailed        Status = "restore_failed"
-	StatusRestoreRolledBack    Status = "restore_rolled_back"
-	StatusRestoreUnknown       Status = "restore_unknown"
+	StatusConfirmationRequired   Status = "confirmation_required"
+	StatusConfirmationExpired    Status = "confirmation_expired"
+	StatusTargetChanged          Status = "target_changed"
+	StatusTargetSource           Status = "target_source"
+	StatusTargetOwner            Status = "target_owner"
+	StatusTargetReadOnly         Status = "target_read_only"
+	StatusTargetLocale           Status = "target_locale"
+	StatusTargetNotEmpty         Status = "target_not_empty"
+	StatusTargetBusy             Status = "target_busy"
+	StatusTargetIdentity         Status = "target_identity"
+	StatusSnapshotSpace          Status = "snapshot_space"
+	StatusRestoreFailed          Status = "restore_failed"
+	StatusRestoreRolledBack      Status = "restore_rolled_back"
+	StatusRestorePossiblePartial Status = "restore_possible_partial"
+	StatusRestoreUnknown         Status = "restore_unknown"
 )
 
 type RestoreOutcome string
 
 const (
-	RestoreNotStarted RestoreOutcome = "not_started"
-	RestoreApplied    RestoreOutcome = "applied"
-	RestoreRolledBack RestoreOutcome = "rolled_back"
-	RestoreUnknown    RestoreOutcome = "unknown"
+	RestoreNotStarted      RestoreOutcome = "not_started"
+	RestoreApplied         RestoreOutcome = "applied"
+	RestoreRolledBack      RestoreOutcome = "rolled_back"
+	RestorePossiblePartial RestoreOutcome = "possible_partial"
+	RestoreUnknown         RestoreOutcome = "unknown"
 )
 
 type RestoreInput struct {
@@ -79,6 +83,9 @@ type RestorePreview struct {
 
 type inspectRestoreTarget func(context.Context, string, postgres.RestoreRequest, string) (postgres.RestoreTarget, error)
 type runNativeRestore func(context.Context, string, postgres.RestoreRequest, string, postgres.RestoreTarget, io.Reader) (postgres.RestoreOutcome, error)
+type inspectMySQLTarget func(context.Context, string, mysql.RestoreRequest, string) (mysql.RestoreTarget, error)
+type runMySQLRestore func(context.Context, string, mysql.RestoreRequest, string, mysql.RestoreTarget, io.Reader) (mysql.RestoreOutcome, error)
+type restorePayload func(context.Context, io.Reader) (RestoreOutcome, error)
 
 // PrepareRestore queues verification of a completed backup and the selected saved target.
 func (s *Service) PrepareRestore(ctx context.Context, input RestoreInput) OperationResult {
@@ -132,29 +139,32 @@ func (s *Service) runRestore(ctx context.Context, op *runningOperation, input Re
 	defer close(op.done)
 	defer op.cancel()
 	outcome, err := s.restore(ctx, op, input)
+	credentialCleanupWarning := errors.Is(err, mysql.ErrRestoreCredentialCleanup)
 	switch outcome {
-	case postgres.RestoreNotStarted:
+	case RestoreNotStarted:
 		status := classifyRestore(err)
 		if status == StatusOK {
 			status = StatusRestoreFailed
 		}
-		s.finish(op, status, "", RestoreNotStarted, false)
-	case postgres.RestoreApplied:
+		s.finish(op, status, "", RestoreNotStarted, credentialCleanupWarning)
+	case RestoreApplied:
 		s.finish(op, StatusOK, "", RestoreApplied, err != nil)
-	case postgres.RestoreRolledBack:
+	case RestoreRolledBack:
 		s.finish(op, StatusRestoreRolledBack, "", RestoreRolledBack, false)
+	case RestorePossiblePartial:
+		s.finish(op, StatusRestorePossiblePartial, "", RestorePossiblePartial, credentialCleanupWarning)
 	default:
 		s.finish(op, StatusRestoreUnknown, "", RestoreUnknown, false)
 	}
 }
 
-func (s *Service) restore(ctx context.Context, op *runningOperation, input RestoreInput) (_ postgres.RestoreOutcome, result error) {
+func (s *Service) restore(ctx context.Context, op *runningOperation, input RestoreInput) (_ RestoreOutcome, result error) {
 	if err := s.phase(ctx, op, PhaseVerifying); err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
 	entry, profile, err := s.restoreSelection(ctx, input)
 	if err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
 	s.mu.Lock()
 	op.snapshot.RequiredBytes = entry.SizeBytes + restoreFreeSpaceReserve
@@ -163,54 +173,99 @@ func (s *Service) restore(ctx context.Context, op *runningOperation, input Resto
 
 	snapshot, err := s.snapshotArchive(ctx, entry)
 	if err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
 	defer func() { result = errors.Join(result, snapshot.Close()) }()
 	if err := s.phase(ctx, op, PhaseCheckingTarget); err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
-	request := postgres.RestoreRequest{
-		Profile: profile, Manifest: snapshot.Manifest(),
-		SourceIdentity: postgres.Identity{ClusterFingerprint: entry.ClusterFingerprint, DatabaseOID: entry.DatabaseOID},
-	}
-	target, err := s.inspectTarget(ctx, s.bundleRoot, request, input.Password)
+	manifest := snapshot.Manifest()
+	apply, targetVersion, err := s.prepareTarget(ctx, profile, manifest, entry.ArchiveIdentity, input.Password)
+	input.Password = ""
 	if err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
-	if err := s.awaitConfirmation(ctx, op, request, target); err != nil {
-		return postgres.RestoreNotStarted, err
+	if err := s.awaitConfirmation(ctx, op, profile, manifest, targetVersion); err != nil {
+		return RestoreNotStarted, err
 	}
 
 	catalogCtx, cancel := context.WithTimeout(ctx, catalogTimeout)
 	currentEntry, err := s.journal.store.ReadyArchive(catalogCtx, entry.ID)
 	if err != nil {
 		cancel()
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
 	if currentEntry != entry {
 		cancel()
-		return postgres.RestoreNotStarted, archive.ErrInvalid
+		return RestoreNotStarted, archive.ErrInvalid
 	}
 	fresh, release, err := s.journal.store.PinProfile(catalogCtx, profile.ID, profile.Revision)
 	cancel()
 	if err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
 	defer release()
 	if fresh != profile {
-		return postgres.RestoreNotStarted, postgres.ErrTargetChanged
+		return RestoreNotStarted, statusError(StatusTargetChanged)
 	}
-	request.Profile = fresh
 
 	payload, err := snapshot.OpenPayload(ctx)
 	if err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
 	defer func() { result = errors.Join(result, payload.Close()) }()
 	if err := ctx.Err(); err != nil {
-		return postgres.RestoreNotStarted, err
+		return RestoreNotStarted, err
 	}
-	return s.restoreNative(ctx, s.bundleRoot, request, input.Password, target, restoreReader{payload, &op.bytes})
+	return apply(ctx, restoreReader{payload, &op.bytes})
+}
+
+func (s *Service) prepareTarget(ctx context.Context, profile profiles.Profile, manifest archive.Manifest,
+	identity profiles.ArchiveIdentity, password string) (restorePayload, string, error) {
+	switch {
+	case profile.Engine == profiles.EnginePostgreSQL && profile.Vendor == profiles.VendorPostgreSQL:
+		request := postgres.RestoreRequest{Profile: profile, Manifest: manifest,
+			SourceIdentity: postgres.Identity{ClusterFingerprint: identity.ClusterFingerprint, DatabaseOID: identity.DatabaseOID}}
+		target, err := s.inspectTarget(ctx, s.bundleRoot, request, password)
+		if err != nil {
+			return nil, "", err
+		}
+		return func(ctx context.Context, payload io.Reader) (RestoreOutcome, error) {
+			outcome, err := s.restoreNative(ctx, s.bundleRoot, request, password, target, payload)
+			switch outcome {
+			case postgres.RestoreNotStarted:
+				return RestoreNotStarted, err
+			case postgres.RestoreApplied:
+				return RestoreApplied, err
+			case postgres.RestoreRolledBack:
+				return RestoreRolledBack, err
+			default:
+				return RestoreUnknown, err
+			}
+		}, target.ServerVersion(), nil
+	case profile.Engine == profiles.EngineMySQL && profile.Vendor == profiles.VendorOracle:
+		request := mysql.RestoreRequest{Profile: profile, Manifest: manifest,
+			SourceIdentity: mysql.Identity{ServerFingerprint: identity.ServerFingerprint, LowerCaseTableNames: identity.LowerCaseTableNames}}
+		target, err := s.inspectMySQL(ctx, s.bundleRoot, request, password)
+		if err != nil {
+			return nil, "", err
+		}
+		return func(ctx context.Context, payload io.Reader) (RestoreOutcome, error) {
+			outcome, err := s.restoreMySQL(ctx, s.bundleRoot, request, password, target, payload)
+			switch outcome {
+			case mysql.RestoreNotStarted:
+				return RestoreNotStarted, err
+			case mysql.RestoreApplied:
+				return RestoreApplied, err
+			case mysql.RestorePossiblePartial:
+				return RestorePossiblePartial, err
+			default:
+				return RestoreUnknown, err
+			}
+		}, target.ServerVersion(), nil
+	default:
+		return nil, "", tooling.ErrUnsupported
+	}
 }
 
 type restoreReader struct {
@@ -238,10 +293,16 @@ func (s *Service) restoreSelection(ctx context.Context, input RestoreInput) (pro
 		return profiles.RestoreArchive{}, profiles.Profile{}, archive.ErrLimit
 	}
 	if entry.ProfileID == input.TargetProfileID {
-		return profiles.RestoreArchive{}, profiles.Profile{}, postgres.ErrTargetSource
+		return profiles.RestoreArchive{}, profiles.Profile{}, statusError(StatusTargetSource)
 	}
 	profile, err := s.journal.store.BackupProfile(ctx, input.TargetProfileID, input.TargetRevision)
-	return entry, profile, err
+	if err != nil {
+		return profiles.RestoreArchive{}, profiles.Profile{}, err
+	}
+	if profile.Engine != entry.Engine || profile.Vendor != entry.Vendor {
+		return profiles.RestoreArchive{}, profiles.Profile{}, tooling.ErrUnsupported
+	}
+	return entry, profile, nil
 }
 
 func (s *Service) snapshotArchive(ctx context.Context, entry profiles.RestoreArchive) (_ *restoreSnapshot, result error) {
@@ -261,18 +322,19 @@ func (s *Service) snapshotArchive(ctx context.Context, entry profiles.RestoreArc
 		}
 		return nil, err
 	}
-	if snapshot.Manifest().CreatedAtUTC.Format(catalogTime) != entry.CreatedAtUTC {
+	manifest := snapshot.Manifest()
+	if manifest.CreatedAtUTC.Format(catalogTime) != entry.CreatedAtUTC ||
+		manifest.Source.Engine != string(entry.Engine) || manifest.Source.Vendor != string(entry.Vendor) {
 		return nil, errors.Join(archive.ErrInvalid, snapshot.Close())
 	}
 	return snapshot, nil
 }
 
-func (s *Service) awaitConfirmation(ctx context.Context, op *runningOperation, request postgres.RestoreRequest, target postgres.RestoreTarget) error {
+func (s *Service) awaitConfirmation(ctx context.Context, op *runningOperation, profile profiles.Profile, manifest archive.Manifest, targetVersion string) error {
 	token, err := uuid.NewRandom()
 	if err != nil {
 		return err
 	}
-	profile := request.Profile
 	endpoint := profile.Details.Endpoint
 	s.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -282,10 +344,10 @@ func (s *Service) awaitConfirmation(ctx context.Context, op *runningOperation, r
 	expiry := time.Now().Add(s.confirmationTTL)
 	op.expires = expiry
 	op.snapshot.RestorePreview = &RestorePreview{
-		Token: token.String(), ExpiresAtUTC: expiry.UTC().Format(time.RFC3339Nano), ArchiveID: request.Manifest.ArchiveID,
-		SourceDatabase: request.Manifest.Source.Database, TargetProfileID: profile.ID, TargetRevision: profile.Revision,
+		Token: token.String(), ExpiresAtUTC: expiry.UTC().Format(time.RFC3339Nano), ArchiveID: manifest.ArchiveID,
+		SourceDatabase: manifest.Source.Database, TargetProfileID: profile.ID, TargetRevision: profile.Revision,
 		TargetName: profile.Details.Name, TargetHost: endpoint.Host, TargetPort: endpoint.Port,
-		TargetDatabase: endpoint.Database, TargetServerVersion: target.ServerVersion(),
+		TargetDatabase: endpoint.Database, TargetServerVersion: targetVersion,
 	}
 	op.snapshot.Phase = PhaseAwaitingConfirmation
 	op.snapshot.Sequence++
@@ -319,7 +381,7 @@ func classifyRestore(err error) Status {
 	switch {
 	case errors.Is(err, profiles.ErrArchiveNotReady):
 		return StatusNotFound
-	case errors.Is(err, postgres.ErrRestoreInput):
+	case errors.Is(err, postgres.ErrRestoreInput), errors.Is(err, mysql.ErrRestoreInput):
 		return StatusInvalid
 	case errors.Is(err, postgres.ErrTargetAuthentication):
 		return StatusAuthentication
@@ -329,29 +391,29 @@ func classifyRestore(err error) Status {
 		return StatusConnection
 	case errors.Is(err, postgres.ErrTargetVisibility):
 		return StatusVisibility
-	case errors.Is(err, postgres.ErrTargetIdentity):
+	case errors.Is(err, postgres.ErrTargetIdentity), errors.Is(err, mysql.ErrIdentity):
 		return StatusTargetIdentity
-	case errors.Is(err, postgres.ErrTargetSource):
+	case errors.Is(err, postgres.ErrTargetSource), errors.Is(err, mysql.ErrTargetSource):
 		return StatusTargetSource
 	case errors.Is(err, postgres.ErrTargetOwner):
 		return StatusTargetOwner
-	case errors.Is(err, postgres.ErrTargetReadOnly):
+	case errors.Is(err, postgres.ErrTargetReadOnly), errors.Is(err, mysql.ErrTargetReadOnly):
 		return StatusTargetReadOnly
-	case errors.Is(err, postgres.ErrTargetLocale):
+	case errors.Is(err, postgres.ErrTargetLocale), errors.Is(err, mysql.ErrTargetLocale):
 		return StatusTargetLocale
-	case errors.Is(err, postgres.ErrTargetNotEmpty):
+	case errors.Is(err, postgres.ErrTargetNotEmpty), errors.Is(err, mysql.ErrTargetNotEmpty):
 		return StatusTargetNotEmpty
 	case errors.Is(err, postgres.ErrTargetBusy):
 		return StatusTargetBusy
-	case errors.Is(err, postgres.ErrTargetChanged):
+	case errors.Is(err, postgres.ErrTargetChanged), errors.Is(err, mysql.ErrTargetChanged):
 		return StatusTargetChanged
 	case errors.Is(err, errRestoreSnapshotUnsupported):
 		return StatusUnsupported
 	case errors.Is(err, errRestoreSnapshotSpace), errors.Is(err, syscall.ENOSPC):
 		return StatusSnapshotSpace
-	case errors.Is(err, postgres.ErrRestoreReplay):
+	case errors.Is(err, postgres.ErrRestoreReplay), errors.Is(err, mysql.ErrRestoreReplay):
 		return StatusIntegrity
-	case errors.Is(err, postgres.ErrRestoreNative):
+	case errors.Is(err, postgres.ErrRestoreNative), errors.Is(err, mysql.ErrRestoreNative):
 		return StatusRestoreFailed
 	default:
 		return classify(err)

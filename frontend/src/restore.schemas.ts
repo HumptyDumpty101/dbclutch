@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { OperationKind, Phase, RestoreOutcome, Status } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/models";
 import { backupInputSchema, operationSchema, postgresPasswordLimit, terminalPhases } from "./backups.schemas";
+import { serverVersionSchema } from "./profiles.schemas";
 
 const revision = backupInputSchema.shape.revision;
 const password = backupInputSchema.shape.password.refine(
@@ -32,7 +33,7 @@ const restorePreviewSchema = z.object({
   targetHost: z.string().min(1),
   targetPort: z.int().min(1).max(65535),
   targetDatabase: z.string().min(1),
-  targetServerVersion: z.string().regex(/^17\.\d+$/),
+  targetServerVersion: serverVersionSchema,
 });
 
 const restoreOperationSchema = operationSchema.extend({
