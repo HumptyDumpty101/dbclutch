@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+const createProfiles = `CREATE TABLE profiles (` + profileTableFields + `) STRICT;`
+
 const createArchives = `
 CREATE TABLE archives (
 	id TEXT PRIMARY KEY NOT NULL,

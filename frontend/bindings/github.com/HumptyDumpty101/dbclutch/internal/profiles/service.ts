@@ -36,6 +36,13 @@ export function TestConnection(endpoint: $models.Endpoint, password: string): $C
 }
 
 /**
+ * TestMariaDBConnection checks a verified MariaDB session and the durable instance identifier.
+ */
+export function TestMariaDBConnection(endpoint: $models.Endpoint, password: string): $CancellablePromise<$models.ConnectionResult> {
+    return $Call.ByID(2855153388, endpoint, password);
+}
+
+/**
  * TestMySQLConnection uses the password once to check a verified Oracle MySQL connection.
  */
 export function TestMySQLConnection(endpoint: $models.Endpoint, password: string): $CancellablePromise<$models.ConnectionResult> {

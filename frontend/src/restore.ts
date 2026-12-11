@@ -4,8 +4,8 @@ import { Engine } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal
 import type { Profile } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { ArchiveSummary } from "./backups.schemas";
 import { element } from "./dom";
-import { engineNames } from "./profiles";
-import { mysqlVersionSchema, postgresVersionSchema } from "./profiles.schemas";
+import { isMySQLFamily, vendorNames } from "./profiles";
+import { versionByVendor } from "./profiles.schemas";
 import { restoreConfirmationSchema, restoreInputSchema, restoreResultSchema } from "./restore.schemas";
 import type { RestoreOperation, RestorePreview } from "./restore.schemas";
 import type { CancelIntent, RestoreSession } from "./restore.types";
@@ -42,7 +42,7 @@ const byteFormat = new Intl.NumberFormat();
 const expiryFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "numeric", second: "numeric", timeZoneName: "short" });
 const unavailable = "Restore progress is temporarily unavailable. Retrying…";
 const unknownOutcome = "The restore outcome is unknown. Inspect the destination before trying another restore.";
-const possiblePartial = "Oracle MySQL may have applied part of the restore. Use a fresh empty destination for retry.";
+const possiblePartial = "The database may have applied part of the restore. Use a fresh empty destination for retry.";
 const phaseMessages = {
   [Phase.PhaseQueued]: "Waiting to verify the archive…",
   [Phase.PhaseVerifying]: "Verifying the private archive copy…",
@@ -107,10 +107,25 @@ const mysqlStatusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.StatusTargetLocale]: "The destination’s character set, collation, or identifier case handling is incompatible with the archive.",
 };
 
+const mariaDBStatusMessages: Readonly<Partial<Record<Status, string>>> = {
+  [Status.StatusUnsupported]: "This restore requires a compatible MariaDB 11.4 LTS destination and supported desktop platform.",
+  [Status.StatusTools]: "The bundled MariaDB restore tools could not be verified.",
+  [Status.StatusAuthentication]: "MariaDB rejected the destination credentials. Check the saved username and password.",
+  [Status.StatusTLS]: mysqlStatusMessages[Status.StatusTLS],
+  [Status.StatusVisibility]: "Use a dedicated MariaDB account with direct grants for this destination and the required catalog checks.",
+  [Status.StatusDump]: "The MariaDB archive could not be read.",
+  [Status.StatusTargetIdentity]: "Could not verify the MariaDB destination’s identity. Check the administrator-provisioned instance marker.",
+  [Status.StatusTargetSource]: "The destination has the same database and MariaDB instance identity as the backup source. Choose a separate database, or ask your administrator to check a cloned instance’s identity.",
+  [Status.StatusTargetLocale]: mysqlStatusMessages[Status.StatusTargetLocale],
+};
+
 let current: RestoreSession | undefined;
 
 function restoreStatusMessage(status: Status, session: RestoreSession): string {
-  return (session.source.engine === Engine.EngineMySQL ? mysqlStatusMessages[status] : undefined) ?? statusMessages[status];
+  const engine = session.source.engine;
+  const messages = engine === Engine.EngineMariaDB ? mariaDBStatusMessages :
+    engine === Engine.EngineMySQL ? mysqlStatusMessages : statusMessages;
+  return messages[status] ?? statusMessages[status];
 }
 
 function setText(element: HTMLElement, value: string): void {
@@ -152,9 +167,9 @@ function renderPicker(session: RestoreSession): void {
   if (session.state.step !== "choose") return;
   const destinationId = session.state.destination?.id;
   const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matching = session.profiles.filter(({ details, engine }) => {
+  const matching = session.profiles.filter(({ details, vendor }) => {
     const { name, endpoint } = details;
-    const fields = [name, endpoint.host, endpoint.database, engineNames[engine]].map((value) => value.toLowerCase());
+    const fields = [name, endpoint.host, endpoint.database, vendorNames[vendor]].map((value) => value.toLowerCase());
     return terms.every((term) => fields.some((value) => value.includes(term)));
   });
   setText(pickerStatus, matching.length ? "" : "No saved databases match your search.");
@@ -177,7 +192,7 @@ function renderPicker(session: RestoreSession): void {
     title.textContent = name;
     const address = document.createElement("span");
     address.className = "hint";
-    address.textContent = `${engineNames[profile.engine]} · ${endpoint.database} · ${endpointLabel(endpoint.host, endpoint.port)}`;
+    address.textContent = `${vendorNames[profile.vendor]} · ${endpoint.database} · ${endpointLabel(endpoint.host, endpoint.port)}`;
     details.append(title, address);
     if (reason) {
       const explanation = document.createElement("span");
@@ -205,12 +220,14 @@ function clearPreview(): void {
 
 function setPreview(session: RestoreSession, preview: RestorePreview): void {
   const opening = previewPanel.hidden;
-  const mysql = session.source.engine === Engine.EngineMySQL;
+  const mysql = isMySQLFamily(session.source.engine);
   mysqlRisk.hidden = !mysql;
   mysqlAccount.hidden = !mysql;
+  const vendor = vendorNames[session.source.vendor];
+  if (mysql) setText(mysqlRisk, `${vendor} can commit changes during restore. Failure or cancellation can leave changes in the destination. Retry only with a fresh, empty database.`);
   setText(sourceDatabase, preview.sourceDatabase);
   setText(verifiedArchive, session.archive.fileName);
-  setText(destinationLine, `${preview.targetName} · ${preview.targetDatabase} · ${endpointLabel(preview.targetHost, preview.targetPort)} · ${engineNames[session.source.engine]} ${preview.targetServerVersion}`);
+  setText(destinationLine, `${preview.targetName} · ${preview.targetDatabase} · ${endpointLabel(preview.targetHost, preview.targetPort)} · ${vendor} ${preview.targetServerVersion}`);
   expiry.dateTime = preview.expiresAtUTC;
   setText(expiry, expiryFormat.format(new Date(preview.expiresAtUTC)));
   const expired = Date.now() >= Date.parse(preview.expiresAtUTC);
@@ -245,7 +262,7 @@ function renderState(session: RestoreSession): void {
     const checkingConfirmation = operation.phase === Phase.PhaseAwaitingConfirmation && !preview;
     setText(progress, cancelling ? "Cancelling restore…" :
       checkingConfirmation ? "Checking confirmation status…" : phaseMessages[operation.phase]);
-    setText(bytes, operation.restoredBytes ? `${byteFormat.format(operation.restoredBytes)} bytes sent to ${engineNames[state.destination.engine]}` : "");
+    setText(bytes, operation.restoredBytes ? `${byteFormat.format(operation.restoredBytes)} bytes sent to ${vendorNames[state.destination.vendor]}` : "");
   } else {
     setText(progress, state.step === "starting" ? (cancelling ? "Cancelling restore…" : "Starting verification…") : "");
     setText(bytes, "");
@@ -308,12 +325,15 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
   }
 
   const destination = profileLabel(state.destination);
-  const mysql = state.destination.engine === Engine.EngineMySQL;
+  const mysql = isMySQLFamily(state.destination.engine);
+  const partialMessage = mysql
+    ? `${vendorNames[state.destination.vendor]} may have applied part of the restore. Use a fresh empty destination for retry.`
+    : possiblePartial;
   setText(cleanupWarning, mysql && operation.cleanupWarning
     ? "Temporary restore files may remain. Restart dbclutch to retry cleanup."
     : "");
   if (operation.status === Status.StatusRestorePossiblePartial) {
-    finish(session, `${possiblePartial} Destination: ${destination}.`);
+    finish(session, `${partialMessage} Destination: ${destination}.`);
     return;
   }
   switch (operation.restoreOutcome) {
@@ -326,7 +346,7 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
       finish(session, `${statusMessages[Status.StatusRestoreRolledBack]} Destination: ${destination}.`);
       return;
     case RestoreOutcome.RestorePossiblePartial:
-      finish(session, `${possiblePartial} Destination: ${destination}.`);
+      finish(session, `${partialMessage} Destination: ${destination}.`);
       return;
     case RestoreOutcome.RestoreUnknown:
     case undefined:
@@ -349,7 +369,7 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
 function operationMatches(session: RestoreSession, destination: Profile, operation: RestoreOperation): boolean {
   const preview = operation.restorePreview;
   const endpoint = destination.details.endpoint;
-  const versionSchema = destination.engine === Engine.EngineMySQL ? mysqlVersionSchema : postgresVersionSchema;
+  const versionSchema = versionByVendor[destination.vendor];
   return operation.archiveId === session.archive.id && operation.profileId === destination.id &&
     (!preview || (preview.archiveId === session.archive.id && preview.targetProfileId === destination.id &&
       preview.targetRevision === destination.revision && preview.targetName === destination.details.name &&

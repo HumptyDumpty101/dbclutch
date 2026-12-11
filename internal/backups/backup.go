@@ -83,6 +83,17 @@ func (s *Service) prepareSource(ctx context.Context, profile profiles.Profile, i
 		origin := prepared.Identity()
 		identity.ServerFingerprint, identity.LowerCaseTableNames = origin.ServerFingerprint, origin.LowerCaseTableNames
 		return prepared, identity, nil
+	case profile.Engine == profiles.EngineMariaDB && profile.Vendor == profiles.VendorMariaDB:
+		if !input.DDLPauseConfirmed {
+			return nil, identity, statusError(StatusDDLPauseRequired)
+		}
+		prepared, err := s.prepareMariaDB(ctx, s.bundleRoot, profile.Details.Endpoint, input.Password)
+		if err != nil {
+			return nil, identity, err
+		}
+		origin := prepared.Identity()
+		identity.ServerFingerprint, identity.LowerCaseTableNames = origin.ServerFingerprint, origin.LowerCaseTableNames
+		return prepared, identity, nil
 	default:
 		return nil, identity, tooling.ErrUnsupported
 	}

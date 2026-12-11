@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
+	"github.com/HumptyDumpty101/dbclutch/internal/mariadb"
 	"github.com/HumptyDumpty101/dbclutch/internal/mysql"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
@@ -85,6 +86,8 @@ type inspectRestoreTarget func(context.Context, string, postgres.RestoreRequest,
 type runNativeRestore func(context.Context, string, postgres.RestoreRequest, string, postgres.RestoreTarget, io.Reader) (postgres.RestoreOutcome, error)
 type inspectMySQLTarget func(context.Context, string, mysql.RestoreRequest, string) (mysql.RestoreTarget, error)
 type runMySQLRestore func(context.Context, string, mysql.RestoreRequest, string, mysql.RestoreTarget, io.Reader) (mysql.RestoreOutcome, error)
+type inspectMariaDBTarget func(context.Context, string, mariadb.RestoreRequest, string) (mariadb.RestoreTarget, error)
+type runMariaDBRestore func(context.Context, string, mariadb.RestoreRequest, string, mariadb.RestoreTarget, io.Reader) (mariadb.RestoreOutcome, error)
 type restorePayload func(context.Context, io.Reader) (RestoreOutcome, error)
 
 // PrepareRestore queues verification of a completed backup and the selected saved target.
@@ -139,7 +142,7 @@ func (s *Service) runRestore(ctx context.Context, op *runningOperation, input Re
 	defer close(op.done)
 	defer op.cancel()
 	outcome, err := s.restore(ctx, op, input)
-	credentialCleanupWarning := errors.Is(err, mysql.ErrRestoreCredentialCleanup)
+	credentialCleanupWarning := errors.Is(err, mysql.ErrRestoreCredentialCleanup) || errors.Is(err, mariadb.ErrRestoreCredentialCleanup)
 	switch outcome {
 	case RestoreNotStarted:
 		status := classifyRestore(err)
@@ -263,6 +266,26 @@ func (s *Service) prepareTarget(ctx context.Context, profile profiles.Profile, m
 				return RestoreUnknown, err
 			}
 		}, target.ServerVersion(), nil
+	case profile.Engine == profiles.EngineMariaDB && profile.Vendor == profiles.VendorMariaDB:
+		request := mariadb.RestoreRequest{Profile: profile, Manifest: manifest,
+			SourceIdentity: mariadb.Identity{ServerFingerprint: identity.ServerFingerprint, LowerCaseTableNames: identity.LowerCaseTableNames}}
+		target, err := s.inspectMariaDB(ctx, s.bundleRoot, request, password)
+		if err != nil {
+			return nil, "", err
+		}
+		return func(ctx context.Context, payload io.Reader) (RestoreOutcome, error) {
+			outcome, err := s.restoreMariaDB(ctx, s.bundleRoot, request, password, target, payload)
+			switch outcome {
+			case mariadb.RestoreNotStarted:
+				return RestoreNotStarted, err
+			case mariadb.RestoreApplied:
+				return RestoreApplied, err
+			case mariadb.RestorePossiblePartial:
+				return RestorePossiblePartial, err
+			default:
+				return RestoreUnknown, err
+			}
+		}, target.ServerVersion(), nil
 	default:
 		return nil, "", tooling.ErrUnsupported
 	}
@@ -381,7 +404,7 @@ func classifyRestore(err error) Status {
 	switch {
 	case errors.Is(err, profiles.ErrArchiveNotReady):
 		return StatusNotFound
-	case errors.Is(err, postgres.ErrRestoreInput), errors.Is(err, mysql.ErrRestoreInput):
+	case errors.Is(err, postgres.ErrRestoreInput), errors.Is(err, mysql.ErrRestoreInput), errors.Is(err, mariadb.ErrRestoreInput):
 		return StatusInvalid
 	case errors.Is(err, postgres.ErrTargetAuthentication):
 		return StatusAuthentication
@@ -391,29 +414,29 @@ func classifyRestore(err error) Status {
 		return StatusConnection
 	case errors.Is(err, postgres.ErrTargetVisibility):
 		return StatusVisibility
-	case errors.Is(err, postgres.ErrTargetIdentity), errors.Is(err, mysql.ErrIdentity):
+	case errors.Is(err, postgres.ErrTargetIdentity), errors.Is(err, mysql.ErrIdentity), errors.Is(err, mariadb.ErrIdentity):
 		return StatusTargetIdentity
-	case errors.Is(err, postgres.ErrTargetSource), errors.Is(err, mysql.ErrTargetSource):
+	case errors.Is(err, postgres.ErrTargetSource), errors.Is(err, mysql.ErrTargetSource), errors.Is(err, mariadb.ErrTargetSource):
 		return StatusTargetSource
 	case errors.Is(err, postgres.ErrTargetOwner):
 		return StatusTargetOwner
-	case errors.Is(err, postgres.ErrTargetReadOnly), errors.Is(err, mysql.ErrTargetReadOnly):
+	case errors.Is(err, postgres.ErrTargetReadOnly), errors.Is(err, mysql.ErrTargetReadOnly), errors.Is(err, mariadb.ErrTargetReadOnly):
 		return StatusTargetReadOnly
-	case errors.Is(err, postgres.ErrTargetLocale), errors.Is(err, mysql.ErrTargetLocale):
+	case errors.Is(err, postgres.ErrTargetLocale), errors.Is(err, mysql.ErrTargetLocale), errors.Is(err, mariadb.ErrTargetLocale):
 		return StatusTargetLocale
-	case errors.Is(err, postgres.ErrTargetNotEmpty), errors.Is(err, mysql.ErrTargetNotEmpty):
+	case errors.Is(err, postgres.ErrTargetNotEmpty), errors.Is(err, mysql.ErrTargetNotEmpty), errors.Is(err, mariadb.ErrTargetNotEmpty):
 		return StatusTargetNotEmpty
 	case errors.Is(err, postgres.ErrTargetBusy):
 		return StatusTargetBusy
-	case errors.Is(err, postgres.ErrTargetChanged), errors.Is(err, mysql.ErrTargetChanged):
+	case errors.Is(err, postgres.ErrTargetChanged), errors.Is(err, mysql.ErrTargetChanged), errors.Is(err, mariadb.ErrTargetChanged):
 		return StatusTargetChanged
 	case errors.Is(err, errRestoreSnapshotUnsupported):
 		return StatusUnsupported
 	case errors.Is(err, errRestoreSnapshotSpace), errors.Is(err, syscall.ENOSPC):
 		return StatusSnapshotSpace
-	case errors.Is(err, postgres.ErrRestoreReplay), errors.Is(err, mysql.ErrRestoreReplay):
+	case errors.Is(err, postgres.ErrRestoreReplay), errors.Is(err, mysql.ErrRestoreReplay), errors.Is(err, mariadb.ErrRestoreReplay):
 		return StatusIntegrity
-	case errors.Is(err, postgres.ErrRestoreNative), errors.Is(err, mysql.ErrRestoreNative):
+	case errors.Is(err, postgres.ErrRestoreNative), errors.Is(err, mysql.ErrRestoreNative), errors.Is(err, mariadb.ErrRestoreNative):
 		return StatusRestoreFailed
 	default:
 		return classify(err)

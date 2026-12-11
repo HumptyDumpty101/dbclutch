@@ -82,6 +82,23 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRoundTripMariaDBPackageVersion(t *testing.T) {
+	metadata := exampleMetadata()
+	metadata.Source = Source{Engine: "mariadb", Vendor: "mariadb", Database: "orders",
+		ServerVersion: "11.4.14-MariaDB-ubu2404~fixture", Charset: "utf8mb4", Collation: "utf8mb4_unicode_ci"}
+	metadata.Producer = Producer{BundleID: "mariadb-11.4.14-darwin-amd64-dev", FormatID: "mariadb-sql",
+		DumpTool: "mariadb-dump", DumpVersion: "11.4.14", RestoreVersion: "11.4.14"}
+	var file bytes.Buffer
+	want, err := Write(t.Context(), &file, metadata, exampleLimits(), copyProducer(strings.NewReader("SELECT 1;\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Verify(t.Context(), bytes.NewReader(file.Bytes()), int64(file.Len()), exampleLimits())
+	if err != nil || got != want || got.Source.ServerVersion != metadata.Source.ServerVersion {
+		t.Fatal("the archive did not preserve the exact source version")
+	}
+}
+
 func TestVerifiedPayloadReplay(t *testing.T) {
 	for _, native := range []string{"", strings.Repeat("PGDMP\x00\xff\n", 64<<10)} {
 		data, want := sampleArchive(t, []byte(native))

@@ -27,6 +27,7 @@ export enum ConnectionStatus {
     ConnectionTLS = "tls",
     ConnectionDatabase = "database",
     ConnectionVersion = "version",
+    ConnectionIdentity = "identity",
     ConnectionTimeout = "timeout",
     ConnectionUnavailable = "unavailable",
     ConnectionBusy = "busy",
@@ -57,6 +58,7 @@ export enum Engine {
 
     EnginePostgreSQL = "postgresql",
     EngineMySQL = "mysql",
+    EngineMariaDB = "mariadb",
 };
 
 export interface FieldError {
@@ -105,4 +107,5 @@ export enum Vendor {
 
     VendorPostgreSQL = "postgresql",
     VendorOracle = "oracle",
+    VendorMariaDB = "mariadb",
 };

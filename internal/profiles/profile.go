@@ -10,6 +10,8 @@ const (
 	VendorPostgreSQL Vendor  = "postgresql"
 	EngineMySQL      Engine  = "mysql"
 	VendorOracle     Vendor  = "oracle"
+	EngineMariaDB    Engine  = "mariadb"
+	VendorMariaDB    Vendor  = "mariadb"
 	TLSVerifyFull    TLSMode = "verify-full"
 	TLSLocalOnly     TLSMode = "local-only"
 )
@@ -65,6 +67,7 @@ const (
 	ConnectionTLS         ConnectionStatus = "tls"
 	ConnectionDatabase    ConnectionStatus = "database"
 	ConnectionVersion     ConnectionStatus = "version"
+	ConnectionIdentity    ConnectionStatus = "identity"
 	ConnectionTimeout     ConnectionStatus = "timeout"
 	ConnectionUnavailable ConnectionStatus = "unavailable"
 	ConnectionBusy        ConnectionStatus = "busy"

@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const profileSchemaVersion = 5
+const profileSchemaVersion = 6
 
 var errStaleProfile = errors.New("profile revision no longer current")
 var errPinnedProfile = errors.New("profile is in use by a restore")
@@ -23,8 +23,7 @@ var errPinnedProfile = errors.New("profile is in use by a restore")
 const profileColumns = `id, revision, engine, vendor, name, host, port, database_name,
 	username, tls_mode, ca_pem, created_at, updated_at`
 
-const createProfiles = `
-CREATE TABLE profiles (
+const profileTableFields = `
 	id TEXT PRIMARY KEY NOT NULL,
 	revision INTEGER NOT NULL CHECK (revision >= 1),
 	engine TEXT NOT NULL,
@@ -36,7 +35,14 @@ CREATE TABLE profiles (
 	username TEXT NOT NULL,
 	tls_mode TEXT NOT NULL CHECK (tls_mode IN ('verify-full', 'local-only')),
 	created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-	updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+	updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`
+
+const createProfilesWithCA = `CREATE TABLE profiles (` + profileTableFields + `,
+	ca_pem TEXT NOT NULL DEFAULT '' CHECK (length(CAST(ca_pem AS BLOB)) <= 65536 AND (
+		(((engine='mysql' AND vendor='oracle') OR (engine='mariadb' AND vendor='mariadb'))
+			AND tls_mode='verify-full' AND ca_pem!='') OR
+		(engine='postgresql' AND vendor='postgresql' AND ca_pem='')
+	))
 ) STRICT;`
 
 const addProfileCA = `ALTER TABLE profiles ADD COLUMN ca_pem TEXT NOT NULL DEFAULT ''
@@ -44,6 +50,18 @@ const addProfileCA = `ALTER TABLE profiles ADD COLUMN ca_pem TEXT NOT NULL DEFAU
 		(engine='mysql' AND vendor='oracle' AND tls_mode='verify-full' AND ca_pem!='') OR
 		(engine='postgresql' AND vendor='postgresql' AND ca_pem='')
 	));`
+
+// Keep foreign keys enabled throughout the migration. Renaming the old profile
+// table redirects the old journal's references before the new tables are copied.
+const migrateMariaDBCatalog = `
+ALTER TABLE archives RENAME TO legacy_archives;
+ALTER TABLE profiles RENAME TO legacy_profiles;
+` + createProfilesWithCA + createArchiveJournal + `
+INSERT INTO profiles (` + profileColumns + `) SELECT ` + profileColumns + ` FROM legacy_profiles;
+INSERT INTO archives (` + archiveColumns + `) SELECT ` + archiveColumns + ` FROM legacy_archives;
+DROP TABLE legacy_archives;
+DROP TABLE legacy_profiles;
+` + archiveIndexes + archiveIdentityTrigger
 
 type Store struct {
 	db *sql.DB
@@ -128,31 +146,36 @@ func (s *Store) initialize(ctx context.Context) error {
 	}
 	switch version {
 	case 0:
-		if _, err := tx.ExecContext(ctx, createProfiles); err != nil {
-			return fmt.Errorf("create profiles table: %w", err)
+		if _, err := tx.ExecContext(ctx, createProfilesWithCA+createArchiveJournal+archiveIndexes+archiveIdentityTrigger); err != nil {
+			return fmt.Errorf("create profile catalog: %w", err)
 		}
 	case 1:
 		// Drop the legacy operation role without changing identity or revision.
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE profiles DROP COLUMN role"); err != nil {
 			return fmt.Errorf("remove legacy profile role: %w", err)
 		}
-	case 2, 3, 4, profileSchemaVersion:
+	case 2, 3, 4, 5, profileSchemaVersion:
 	default:
 		return errors.New("unsupported catalog version")
 	}
-	if version < 3 {
+	if version > 0 && version < 3 {
 		if _, err := tx.ExecContext(ctx, createArchiveJournal+archiveIndexes+archiveIdentityTrigger); err != nil {
 			return fmt.Errorf("create archive journal: %w", err)
 		}
-	} else if version < 5 {
+	} else if version >= 3 && version < 5 {
 		// PostgreSQL was the only vendor previously allowed to reserve archives.
 		if _, err := tx.ExecContext(ctx, migrateArchiveJournal); err != nil {
 			return fmt.Errorf("migrate archive identity: %w", err)
 		}
 	}
-	if version < 4 {
+	if version > 0 && version < 4 {
 		if _, err := tx.ExecContext(ctx, addProfileCA); err != nil {
 			return fmt.Errorf("add profile CA: %w", err)
+		}
+	}
+	if version > 0 && version < profileSchemaVersion {
+		if _, err := tx.ExecContext(ctx, migrateMariaDBCatalog); err != nil {
+			return fmt.Errorf("migrate MariaDB catalog: %w", err)
 		}
 	}
 	if version < profileSchemaVersion {

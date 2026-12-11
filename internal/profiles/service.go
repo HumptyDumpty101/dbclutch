@@ -77,10 +77,19 @@ func (s *Service) TestMySQLConnection(ctx context.Context, endpoint Endpoint, pa
 	return s.testConnection(ctx, EngineMySQL, endpoint, password)
 }
 
+// TestMariaDBConnection checks a verified MariaDB session and the durable instance identifier.
+func (s *Service) TestMariaDBConnection(ctx context.Context, endpoint Endpoint, password string) ConnectionResult {
+	return s.testConnection(ctx, EngineMariaDB, endpoint, password)
+}
+
 func (s *Service) testConnection(ctx context.Context, engine Engine, endpoint Endpoint, password string) ConnectionResult {
 	var issues []FieldError
-	if engine == EngineMySQL {
-		issues, _ = validateMySQLEndpoint(&endpoint) // The database initializer validates the trust pool too.
+	if engine == EngineMySQL || engine == EngineMariaDB {
+		if engine == EngineMariaDB {
+			issues, _ = validateMariaDBEndpoint(&endpoint)
+		} else {
+			issues, _ = validateMySQLEndpoint(&endpoint)
+		}
 		if !validMySQLPassword(password) {
 			issues = append(issues, FieldError{"password", "Enter a single-line password of up to 4096 UTF-8 bytes."})
 		}
@@ -103,8 +112,11 @@ func (s *Service) testConnection(ctx context.Context, engine Engine, endpoint En
 
 	ctx, cancel := context.WithTimeout(ctx, connectionTimeout)
 	defer cancel()
-	if engine == EngineMySQL {
+	switch engine {
+	case EngineMySQL:
 		return probeMySQL(ctx, endpoint, password)
+	case EngineMariaDB:
+		return probeMariaDB(ctx, endpoint, password)
 	}
 	config, err := postgresConfig(endpoint, password)
 	if err != nil {

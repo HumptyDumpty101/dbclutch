@@ -7,11 +7,18 @@ import {
 } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 
 export const tlsSchema = z.enum([TLSMode.TLSVerifyFull, TLSMode.TLSLocalOnly]);
-export const engineSchema = z.enum([Engine.EnginePostgreSQL, Engine.EngineMySQL]);
+export const engineSchema = z.enum([Engine.EnginePostgreSQL, Engine.EngineMySQL, Engine.EngineMariaDB]);
 
 export const postgresVersionSchema = z.string().regex(/^17\.\d+$/);
 export const mysqlVersionSchema = z.string().regex(/^8\.4\.(?:0|[1-9]\d{0,4})(?:-commercial)?$/);
-export const serverVersionSchema = z.union([postgresVersionSchema, mysqlVersionSchema]);
+export const mariaDBVersionSchema = z.string().regex(/^11\.4\.(?:0|[1-9]\d{0,4})-MariaDB(?:[-+][A-Za-z0-9.+~-]{1,96})?$/);
+export const serverVersionSchema = z.union([postgresVersionSchema, mysqlVersionSchema, mariaDBVersionSchema]);
+export const versionByVendor = {
+  [Vendor.$zero]: z.never(),
+  [Vendor.VendorPostgreSQL]: postgresVersionSchema,
+  [Vendor.VendorOracle]: mysqlVersionSchema,
+  [Vendor.VendorMariaDB]: mariaDBVersionSchema,
+};
 
 const endpointSchema = z.object({
   host: z.string(),
@@ -28,6 +35,14 @@ const profileSchema = z.object({
   updatedAt: z.iso.datetime(),
 });
 
+const sqlDetails = z.object({
+  name: z.string(),
+  endpoint: endpointSchema.extend({
+    tlsMode: z.literal(TLSMode.TLSVerifyFull),
+    caPem: z.string().min(1).max(64 * 1024),
+  }),
+});
+
 const profilesByEngine = z.discriminatedUnion("engine", [
   profileSchema.extend({
     engine: z.literal(Engine.EnginePostgreSQL),
@@ -37,13 +52,12 @@ const profilesByEngine = z.discriminatedUnion("engine", [
   profileSchema.extend({
     engine: z.literal(Engine.EngineMySQL),
     vendor: z.literal(Vendor.VendorOracle),
-    details: z.object({
-      name: z.string(),
-      endpoint: endpointSchema.extend({
-        tlsMode: z.literal(TLSMode.TLSVerifyFull),
-        caPem: z.string().min(1).max(64 * 1024),
-      }),
-    }),
+    details: sqlDetails,
+  }),
+  profileSchema.extend({
+    engine: z.literal(Engine.EngineMariaDB),
+    vendor: z.literal(Vendor.VendorMariaDB),
+    details: sqlDetails,
   }),
 ]);
 
