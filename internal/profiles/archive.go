@@ -6,6 +6,9 @@ import (
 	"errors"
 )
 
+const archiveColumns = `id, profile_id, profile_revision, basename, partial_name, partial_key, created_at_utc, state,
+	size_bytes, sha256, failure_code, engine, vendor, cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names`
+
 const createArchiveJournal = `
 CREATE TABLE archives (
 	id TEXT PRIMARY KEY NOT NULL,
@@ -31,7 +34,8 @@ CREATE TABLE archives (
 			database_oid IS NOT NULL AND database_oid BETWEEN 1 AND 4294967295 AND
 			server_fingerprint IS NULL AND lower_case_table_names IS NULL)
 		OR
-		(engine = 'mysql' AND vendor = 'oracle' AND cluster_fingerprint IS NULL AND database_oid IS NULL AND
+		(((engine = 'mysql' AND vendor = 'oracle') OR (engine = 'mariadb' AND vendor = 'mariadb')) AND
+			cluster_fingerprint IS NULL AND database_oid IS NULL AND
 			server_fingerprint IS NOT NULL AND length(server_fingerprint) = 64 AND
 			length(CAST(server_fingerprint AS BLOB)) = 64 AND
 			server_fingerprint NOT GLOB '*[^0-9a-f]*' AND server_fingerprint != printf('%064d', 0) AND
@@ -136,7 +140,7 @@ func (s *Store) ReadyArchive(ctx context.Context, id string) (RestoreArchive, er
 	var entry RestoreArchive
 	err := s.db.QueryRowContext(ctx, `SELECT id, profile_id, basename, created_at_utc, size_bytes,
 		sha256, engine, vendor, coalesce(cluster_fingerprint,''), coalesce(database_oid,0),
-		coalesce(server_fingerprint,''), CASE WHEN engine='mysql' THEN lower_case_table_names ELSE 0 END
+		coalesce(server_fingerprint,''), coalesce(lower_case_table_names,0)
 		FROM archives WHERE id=? AND state='ready'`, id).
 		Scan(&entry.ID, &entry.ProfileID, &entry.Basename, &entry.CreatedAtUTC, &entry.SizeBytes,
 			&entry.SHA256, &entry.Engine, &entry.Vendor, &entry.ClusterFingerprint, &entry.DatabaseOID,

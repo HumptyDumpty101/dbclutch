@@ -3,12 +3,13 @@ import {
   ListProfiles,
   SaveProfile,
   TestConnection,
+  TestMariaDBConnection,
   TestMySQLConnection,
 } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/service";
 import { ConnectionStatus, Engine, TLSMode, Vendor } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { Endpoint, FieldError, Profile, SaveInput } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
-import { engineNames } from "./profiles";
-import { engineSchema, mysqlVersionSchema, postgresVersionSchema, profilesSchema, saveResultSchema, testResultSchema, tlsSchema } from "./profiles.schemas";
+import { isMySQLFamily, vendorNames } from "./profiles";
+import { engineSchema, profilesSchema, saveResultSchema, testResultSchema, tlsSchema, versionByVendor } from "./profiles.schemas";
 import { markBackupEditorEdited, setBackupEditorBusy, setBackupProfile } from "./backups";
 import { element } from "./dom";
 
@@ -43,8 +44,9 @@ const controls = {
 
 const controlsById: ReadonlyMap<string, HTMLElement> = new Map(Object.entries(controls));
 const engineSettings = {
-  [Engine.EnginePostgreSQL]: { vendor: Vendor.VendorPostgreSQL, defaultPort: 5432, databaseLength: 63, usernameLength: 63 },
-  [Engine.EngineMySQL]: { vendor: Vendor.VendorOracle, defaultPort: 3306, databaseLength: 64, usernameLength: 32 },
+  [Engine.EnginePostgreSQL]: { vendor: Vendor.VendorPostgreSQL, test: TestConnection, defaultPort: 5432, databaseLength: 63, usernameLength: 63 },
+  [Engine.EngineMySQL]: { vendor: Vendor.VendorOracle, test: TestMySQLConnection, defaultPort: 3306, databaseLength: 64, usernameLength: 32 },
+  [Engine.EngineMariaDB]: { vendor: Vendor.VendorMariaDB, test: TestMariaDBConnection, defaultPort: 3306, databaseLength: 64, usernameLength: 32 },
 } as const;
 const defaultEndpoint = {
   host: "",
@@ -62,6 +64,7 @@ const connectionMessages = {
   [ConnectionStatus.ConnectionTLS]: "TLS verification failed. Check the hostname and trusted certificate.",
   [ConnectionStatus.ConnectionDatabase]: "PostgreSQL could not find the requested database.",
   [ConnectionStatus.ConnectionVersion]: "This connection requires a PostgreSQL 17 server.",
+  [ConnectionStatus.ConnectionIdentity]: "Could not verify the MariaDB instance identity. Ask your database administrator to check the instance marker and the account’s read grant.",
   [ConnectionStatus.ConnectionTimeout]: "The connection timed out. Check the host and port.",
   [ConnectionStatus.ConnectionUnavailable]: "Could not connect to PostgreSQL. Check the server and connection settings.",
   [ConnectionStatus.ConnectionBusy]: "A connection test is running. Try again shortly.",
@@ -73,6 +76,14 @@ const mysqlConnectionMessages: Readonly<Partial<Record<ConnectionStatus, string>
   [ConnectionStatus.ConnectionDatabase]: "Oracle MySQL could not find the requested database.",
   [ConnectionStatus.ConnectionVersion]: "This connection requires an Oracle MySQL 8.4 LTS server.",
   [ConnectionStatus.ConnectionUnavailable]: "Could not connect to Oracle MySQL. Check the server and connection settings.",
+};
+
+const mariaDBConnectionMessages: Readonly<Partial<Record<ConnectionStatus, string>>> = {
+  [ConnectionStatus.ConnectionAuth]: "MariaDB rejected authentication. Check the username and password.",
+  [ConnectionStatus.ConnectionTLS]: mysqlConnectionMessages[ConnectionStatus.ConnectionTLS],
+  [ConnectionStatus.ConnectionDatabase]: "MariaDB could not find the requested database.",
+  [ConnectionStatus.ConnectionVersion]: "This connection requires a MariaDB 11.4 LTS server.",
+  [ConnectionStatus.ConnectionUnavailable]: "Could not connect to MariaDB. Check the server and connection settings.",
 };
 
 let savedProfiles: readonly Profile[] = [];
@@ -125,7 +136,7 @@ function renderProfiles(): void {
     const { database, host, port, username } = profile.details.endpoint;
     const databaseDetails = document.createElement("span");
     databaseDetails.className = "profile-meta";
-    databaseDetails.textContent = databaseDetails.title = `${engineNames[profile.engine]} · ${database} · ${username}`;
+    databaseDetails.textContent = databaseDetails.title = `${vendorNames[profile.vendor]} · ${database} · ${username}`;
 
     const address = document.createElement("span");
     address.className = "profile-meta";
@@ -145,9 +156,10 @@ function renderProfiles(): void {
 }
 
 function syncEngineControls(engine: keyof typeof engineSettings): void {
-  const mysql = engine === Engine.EngineMySQL;
+  const mysql = isMySQLFamily(engine);
   const settings = engineSettings[engine];
-  engineLabel.textContent = controls.engine.selectedOptions.item(0)?.textContent ?? engineNames[engine];
+  const name = vendorNames[settings.vendor];
+  engineLabel.textContent = controls.engine.selectedOptions.item(0)?.textContent ?? name;
   controls.database.placeholder = mysql ? "e.g. reporting" : "postgres";
   controls.database.maxLength = settings.databaseLength;
   controls.username.maxLength = settings.usernameLength;
@@ -158,7 +170,7 @@ function syncEngineControls(engine: keyof typeof engineSettings): void {
   }
   if (mysql) controls.tlsMode.value = TLSMode.TLSVerifyFull;
   tlsDescription.textContent = mysql
-    ? "Oracle MySQL requires verification of the server certificate and hostname."
+    ? `${name} requires verification of the server certificate and hostname.`
     : "Uses system-trusted certificates. Unencrypted mode requires a loopback IP.";
   caField.hidden = !mysql;
   controls.caPem.disabled = !mysql;
@@ -190,13 +202,14 @@ function openProfile(profile?: Profile): void {
 }
 
 function readEndpoint(engine: Engine): Endpoint {
+  const mysql = isMySQLFamily(engine);
   return {
     host: controls.host.value,
     port: Number.isInteger(controls.port.valueAsNumber) ? controls.port.valueAsNumber : 0,
     database: controls.database.value,
     username: controls.username.value,
-    tlsMode: engine === Engine.EngineMySQL ? TLSMode.TLSVerifyFull : tlsSchema.parse(controls.tlsMode.value),
-    ...(engine === Engine.EngineMySQL ? { caPem: controls.caPem.value } : {}),
+    tlsMode: mysql ? TLSMode.TLSVerifyFull : tlsSchema.parse(controls.tlsMode.value),
+    ...(mysql ? { caPem: controls.caPem.value } : {}),
   };
 }
 
@@ -267,18 +280,19 @@ async function testConnection(): Promise<void> {
 
   try {
     const engine = engineSchema.parse(controls.engine.value);
-    const mysql = engine === Engine.EngineMySQL;
-    const test = mysql ? TestMySQLConnection : TestConnection;
+    const { vendor, test } = engineSettings[engine];
     const pending = test(readEndpoint(engine), controls.password.value);
     controls.password.value = "";
     const result = testResultSchema.parse(await pending);
     setBusy(false);
     if (result.status === ConnectionStatus.ConnectionOK) {
-      const version = (mysql ? mysqlVersionSchema : postgresVersionSchema).parse(result.serverVersion);
-      setNotice(`Connected to ${engineNames[engine]} ${version}.`, "success");
+      const version = versionByVendor[vendor].parse(result.serverVersion);
+      setNotice(`Connected to ${vendorNames[vendor]} ${version}.`, "success");
       testButton.focus();
     } else {
-      const message = (mysql ? mysqlConnectionMessages[result.status] : undefined) ?? connectionMessages[result.status];
+      const messages = engine === Engine.EngineMariaDB ? mariaDBConnectionMessages :
+        engine === Engine.EngineMySQL ? mysqlConnectionMessages : connectionMessages;
+      const message = messages[result.status] ?? connectionMessages[result.status];
       setNotice(message, "error");
       if (result.errors?.length) {
         showErrors(result.errors);

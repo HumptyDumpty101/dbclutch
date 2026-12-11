@@ -32,7 +32,7 @@ var (
 	ErrLimit   = errors.New("archive size limit exceeded")
 
 	identifier   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,95}$`)
-	exactVersion = regexp.MustCompile(`^[1-9][0-9]{0,8}(\.(0|[1-9][0-9]{0,8})){1,3}([-+][A-Za-z0-9][A-Za-z0-9._+-]{0,63})?$`)
+	exactVersion = regexp.MustCompile(`^[1-9][0-9]{0,8}(\.(0|[1-9][0-9]{0,8})){1,3}([-+][A-Za-z0-9][A-Za-z0-9._+~-]{0,103})?$`)
 	fcvVersion   = regexp.MustCompile(`^[1-9][0-9]{0,8}\.(0|[1-9][0-9]{0,8})$`)
 	charsetName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 	collation    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$`)

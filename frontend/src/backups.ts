@@ -7,6 +7,7 @@ import {
 } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/service";
 import { Engine } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { Profile } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
+import { isMySQLFamily } from "./profiles";
 import {
   archiveListResultSchema,
   backupInputSchema,
@@ -95,6 +96,18 @@ const mysqlStatusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.StatusDump]: "The Oracle MySQL dump failed.",
 };
 
+const mariaDBStatusMessages: Readonly<Partial<Record<Status, string>>> = {
+  [Status.StatusUnsupported]: "Backup requires a supported MariaDB 11.4 LTS server and desktop platform.",
+  [Status.StatusTools]: "The bundled MariaDB backup tools could not be verified.",
+  [Status.StatusAuthentication]: "MariaDB rejected authentication. Check the saved username and password.",
+  [Status.StatusTLS]: mysqlStatusMessages[Status.StatusTLS],
+  [Status.StatusConnection]: "Could not connect to MariaDB. Check the saved connection settings.",
+  [Status.StatusVisibility]: "Ask your database administrator to check the direct grants for backup and catalog access.",
+  [Status.StatusScope]: "MariaDB backup requires ordinary InnoDB tables. Views, triggers, routines, events, sequences, and system-versioned tables are excluded.",
+  [Status.StatusSource]: "Could not verify the MariaDB source identity. Check the administrator-provisioned instance marker.",
+  [Status.StatusDump]: "The MariaDB dump failed.",
+};
+
 let selected: Profile | undefined;
 let savedProfiles: readonly Profile[] = [];
 let view = 0;
@@ -110,12 +123,14 @@ function showNotice(message = "", kind = ""): void {
 }
 
 function backupStatusMessage(status: Status, source: Profile): string | undefined {
-  return (source.engine === Engine.EngineMySQL ? mysqlStatusMessages[status] : undefined) ?? statusMessages[status];
+  const messages = source.engine === Engine.EngineMariaDB ? mariaDBStatusMessages :
+    source.engine === Engine.EngineMySQL ? mysqlStatusMessages : statusMessages;
+  return messages[status] ?? statusMessages[status];
 }
 
 function syncControls(): void {
   const blocked = !selected || edited || editorBusy || job.state !== "idle";
-  const mysql = selected?.engine === Engine.EngineMySQL;
+  const mysql = Boolean(selected && isMySQLFamily(selected.engine));
   mysqlOptions.hidden = !mysql;
   ddlPause.disabled = blocked || !mysql;
   password.disabled = blocked;
@@ -287,7 +302,7 @@ function dispatchBackup(profile: Profile) {
     profileId: profile.id,
     revision: profile.revision,
     password: password.value,
-    ddlPauseConfirmed: profile.engine === Engine.EngineMySQL && ddlPause.checked,
+    ddlPauseConfirmed: isMySQLFamily(profile.engine) && ddlPause.checked,
   });
   password.value = "";
   return input.success ? StartBackup(input.data) : undefined;

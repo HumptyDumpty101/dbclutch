@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
+	"github.com/HumptyDumpty101/dbclutch/internal/mariadb"
 	"github.com/HumptyDumpty101/dbclutch/internal/mysql"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
@@ -125,8 +126,14 @@ type preparedMySQLBackup interface {
 	Identity() mysql.Identity
 }
 
+type preparedMariaDBBackup interface {
+	backupStream
+	Identity() mariadb.Identity
+}
+
 type prepareBackup func(context.Context, string, profiles.Endpoint, string) (preparedBackup, error)
 type prepareMySQLBackup func(context.Context, string, profiles.Endpoint, string) (preparedMySQLBackup, error)
+type prepareMariaDBBackup func(context.Context, string, profiles.Endpoint, string) (preparedMariaDBBackup, error)
 
 type Manager struct {
 	owner       *os.File
@@ -141,10 +148,13 @@ type Service struct {
 	bundleRoot      string
 	prepare         prepareBackup
 	prepareMySQL    prepareMySQLBackup
+	prepareMariaDB  prepareMariaDBBackup
 	inspectTarget   inspectRestoreTarget
 	inspectMySQL    inspectMySQLTarget
+	inspectMariaDB  inspectMariaDBTarget
 	restoreNative   runNativeRestore
 	restoreMySQL    runMySQLRestore
+	restoreMariaDB  runMariaDBRestore
 	confirmationTTL time.Duration
 	now             func() time.Time
 	newID           func() (uuid.UUID, error)
@@ -192,6 +202,7 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 		confirmationTTL: restoreConfirmationTTL,
 		inspectTarget:   postgres.InspectRestoreTarget,
 		inspectMySQL:    mysql.InspectRestoreTarget,
+		inspectMariaDB:  mariadb.InspectRestoreTarget,
 		restoreNative: func(ctx context.Context, root string, request postgres.RestoreRequest, password string,
 			target postgres.RestoreTarget, payload io.Reader) (postgres.RestoreOutcome, error) {
 			return postgres.Restore(ctx, root, credentials, request, password, target, payload)
@@ -200,11 +211,18 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 			target mysql.RestoreTarget, payload io.Reader) (mysql.RestoreOutcome, error) {
 			return mysql.Restore(ctx, root, credentials, request, password, target, payload)
 		},
+		restoreMariaDB: func(ctx context.Context, root string, request mariadb.RestoreRequest, password string,
+			target mariadb.RestoreTarget, payload io.Reader) (mariadb.RestoreOutcome, error) {
+			return mariadb.Restore(ctx, root, credentials, request, password, target, payload)
+		},
 		prepare: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedBackup, error) {
 			return postgres.PrepareBackup(ctx, root, credentials, endpoint, password)
 		},
 		prepareMySQL: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedMySQLBackup, error) {
 			return mysql.PrepareBackup(ctx, root, credentials, endpoint, password)
+		},
+		prepareMariaDB: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedMariaDBBackup, error) {
+			return mariadb.PrepareBackup(ctx, root, credentials, endpoint, password)
 		},
 	}
 	return &Manager{owner: owner, credentials: credentials, service: service}, nil
@@ -430,25 +448,25 @@ func classify(err error) Status {
 		return StatusTimeout
 	case errors.Is(err, profiles.ErrProfileChanged):
 		return StatusProfileChanged
-	case errors.Is(err, postgres.ErrInput), errors.Is(err, mysql.ErrInput):
+	case errors.Is(err, postgres.ErrInput), errors.Is(err, mysql.ErrInput), errors.Is(err, mariadb.ErrInput):
 		return StatusInvalid
 	case errors.Is(err, tooling.ErrUnsupported):
 		return StatusUnsupported
 	case errors.Is(err, tooling.ErrUnverified):
 		return StatusTools
-	case errors.Is(err, postgres.ErrAuthentication), errors.Is(err, mysql.ErrAuthentication):
+	case errors.Is(err, postgres.ErrAuthentication), errors.Is(err, mysql.ErrAuthentication), errors.Is(err, mariadb.ErrAuthentication):
 		return StatusAuthentication
-	case errors.Is(err, postgres.ErrTLS), errors.Is(err, mysql.ErrTLS):
+	case errors.Is(err, postgres.ErrTLS), errors.Is(err, mysql.ErrTLS), errors.Is(err, mariadb.ErrTLS):
 		return StatusTLS
-	case errors.Is(err, postgres.ErrConnection), errors.Is(err, mysql.ErrConnection):
+	case errors.Is(err, postgres.ErrConnection), errors.Is(err, mysql.ErrConnection), errors.Is(err, mariadb.ErrConnection):
 		return StatusConnection
-	case errors.Is(err, postgres.ErrVisibility), errors.Is(err, mysql.ErrVisibility):
+	case errors.Is(err, postgres.ErrVisibility), errors.Is(err, mysql.ErrVisibility), errors.Is(err, mariadb.ErrVisibility):
 		return StatusVisibility
-	case errors.Is(err, postgres.ErrScope), errors.Is(err, mysql.ErrScope):
+	case errors.Is(err, postgres.ErrScope), errors.Is(err, mysql.ErrScope), errors.Is(err, mariadb.ErrScope):
 		return StatusScope
-	case errors.Is(err, postgres.ErrIdentity), errors.Is(err, postgres.ErrSnapshot), errors.Is(err, mysql.ErrIdentity):
+	case errors.Is(err, postgres.ErrIdentity), errors.Is(err, postgres.ErrSnapshot), errors.Is(err, mysql.ErrIdentity), errors.Is(err, mariadb.ErrIdentity):
 		return StatusSource
-	case errors.Is(err, postgres.ErrDump), errors.Is(err, mysql.ErrDump):
+	case errors.Is(err, postgres.ErrDump), errors.Is(err, mysql.ErrDump), errors.Is(err, mariadb.ErrDump):
 		return StatusDump
 	case errors.Is(err, archive.ErrLimit):
 		return StatusLimit

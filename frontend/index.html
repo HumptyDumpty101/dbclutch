@@ -69,6 +69,7 @@
                   <select id="engine" aria-describedby="engine-description">
                     <option value="postgresql">PostgreSQL 17</option>
                     <option value="mysql">Oracle MySQL 8.4 LTS</option>
+                    <option value="mariadb">MariaDB 11.4 LTS</option>
                   </select>
                 </label>
                 <p id="engine-description" class="hint" hidden>The engine is fixed for a saved database.</p>
@@ -156,7 +157,7 @@
             <dt>Confirmation expires</dt>
             <dd><time id="restore-expiry"></time></dd>
           </dl>
-          <p id="restore-mysql-risk" class="notice" hidden>MySQL can commit changes during restore. Failure or cancellation can leave changes in the destination. Retry only with a fresh, empty database.</p>
+          <p id="restore-mysql-risk" class="notice" hidden></p>
           <label class="restore-attestation">
             <input id="restore-trust-source" type="checkbox">
             <span>I trust this source and the SQL in its archive.</span>

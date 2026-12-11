@@ -35,6 +35,8 @@ func validateSave(input *SaveInput) []FieldError {
 		issues = validateEndpoint(&input.Details.Endpoint)
 	case input.Engine == EngineMySQL && input.Vendor == VendorOracle:
 		issues, _ = validateMySQLEndpoint(&input.Details.Endpoint) // Saving needs only the canonical PEM.
+	case input.Engine == EngineMariaDB && input.Vendor == VendorMariaDB:
+		issues, _ = validateMariaDBEndpoint(&input.Details.Endpoint)
 	default:
 		issues = append(issues, FieldError{"engine", "Choose a supported database engine."})
 	}

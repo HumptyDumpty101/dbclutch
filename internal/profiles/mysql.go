@@ -44,15 +44,19 @@ type MySQLIdentity struct {
 }
 
 func validateMySQLEndpoint(endpoint *Endpoint) ([]FieldError, *x509.CertPool) {
+	return validateSQLEndpoint(endpoint, validMySQLSchema, "Oracle MySQL")
+}
+
+func validateSQLEndpoint(endpoint *Endpoint, validSchema func(string) bool, vendor string) ([]FieldError, *x509.CertPool) {
 	issues := validateAddress(endpoint)
-	if !validMySQLSchema(endpoint.Database) {
+	if !validSchema(endpoint.Database) {
 		issues = append(issues, FieldError{"database", "Enter a non-system database name with 1 to 64 letters, digits, underscores or hyphens. Start with a letter, digit or underscore."})
 	}
 	if len(endpoint.Username) > maxMySQLUserBytes || !username.MatchString(endpoint.Username) {
 		issues = append(issues, FieldError{"username", "Use 1 to 32 letters, digits, underscores, periods, hyphens or @. Start with a letter, digit or underscore."})
 	}
 	if endpoint.TLSMode != TLSVerifyFull {
-		issues = append(issues, FieldError{"tlsMode", "Oracle MySQL requires TLS with server identity verification."})
+		issues = append(issues, FieldError{"tlsMode", vendor + " requires TLS with server identity verification."})
 	}
 	pool, canonical, err := mysqlCAPool(endpoint.CAPEM)
 	if err != nil {
@@ -124,6 +128,14 @@ func OpenMySQL(endpoint Endpoint, password string) (*sql.DB, error) {
 	if len(issues) != 0 || !validMySQLPassword(password) {
 		return nil, ErrInvalidMySQLInput
 	}
+	db, err := openVerifiedSQL(endpoint, password, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: endpoint.Host, RootCAs: roots})
+	if err != nil {
+		return nil, ErrInvalidMySQLInput
+	}
+	return db, nil
+}
+
+func openVerifiedSQL(endpoint Endpoint, password string, tlsConfig *tls.Config) (*sql.DB, error) {
 	config := mysql.NewConfig()
 	config.Net = "tcp"
 	config.Addr = net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
@@ -133,12 +145,12 @@ func OpenMySQL(endpoint Endpoint, password string) (*sql.DB, error) {
 	config.Timeout = connectionTimeout
 	config.ReadTimeout = connectionTimeout
 	config.WriteTimeout = connectionTimeout
-	config.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: endpoint.Host, RootCAs: roots}
+	config.TLS = tlsConfig
 	// Driver diagnostics can include server-controlled text. Keep only classified errors.
 	config.Logger = &mysql.NopLogger{}
 	connector, err := mysql.NewConnector(config)
 	if err != nil {
-		return nil, ErrInvalidMySQLInput
+		return nil, err
 	}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)

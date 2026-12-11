@@ -121,7 +121,7 @@ var bundles = [...]bundle{{
 		name: "pg_restore", path: "bin/pg_restore", version: "17.12", bannerVersion: "17.12", size: 6385112,
 		digest: "45cdac7ac463f468e1ad80c5ba22273418b68c05f37fcecf5baaa3eeca9366af",
 	},
-}, oracleMySQLIntelBundle}
+}, oracleMySQLIntelBundle, mariaDBIntelBundle}
 
 func selectBundle(server Server, native platform) (bundle, error) {
 	var chosen bundle
