@@ -74,17 +74,22 @@ func (pair Pair) DumpVersion() string    { return pair.descriptor.dump.version }
 func (pair Pair) RestoreVersion() string { return pair.descriptor.restore.version }
 func (pair Pair) Format() Format         { return pair.descriptor.format }
 
+// Banner versions identify the version printed by the executable rather than the source release.
+func (pair Pair) DumpBannerVersion() string    { return pair.descriptor.dump.bannerVersion }
+func (pair Pair) RestoreBannerVersion() string { return pair.descriptor.restore.bannerVersion }
+
 type platform struct {
 	os   string
 	arch string
 }
 
 type executable struct {
-	name    string
-	path    string
-	version string
-	digest  string
-	size    int64
+	name          string
+	path          string
+	version       string
+	bannerVersion string
+	digest        string
+	size          int64
 }
 
 type bundle struct {
@@ -109,14 +114,14 @@ var bundles = [...]bundle{{
 	id:       "postgresql-17.12-darwin-amd64-dev",
 	format:   PostgreSQLCustom,
 	dump: executable{
-		name: "pg_dump", path: "bin/pg_dump", version: "17.12", size: 6598064,
+		name: "pg_dump", path: "bin/pg_dump", version: "17.12", bannerVersion: "17.12", size: 6598064,
 		digest: "bc30c95384c03b793d937eac07332acc8514e29ca5e93d7f8c1fd80d56443c61",
 	},
 	restore: executable{
-		name: "pg_restore", path: "bin/pg_restore", version: "17.12", size: 6385112,
+		name: "pg_restore", path: "bin/pg_restore", version: "17.12", bannerVersion: "17.12", size: 6385112,
 		digest: "45cdac7ac463f468e1ad80c5ba22273418b68c05f37fcecf5baaa3eeca9366af",
 	},
-}}
+}, oracleMySQLIntelBundle}
 
 func selectBundle(server Server, native platform) (bundle, error) {
 	var chosen bundle

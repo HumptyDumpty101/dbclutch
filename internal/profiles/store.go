@@ -15,13 +15,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const profileSchemaVersion = 3
+const profileSchemaVersion = 5
 
 var errStaleProfile = errors.New("profile revision no longer current")
 var errPinnedProfile = errors.New("profile is in use by a restore")
 
 const profileColumns = `id, revision, engine, vendor, name, host, port, database_name,
-	username, tls_mode, created_at, updated_at`
+	username, tls_mode, ca_pem, created_at, updated_at`
 
 const createProfiles = `
 CREATE TABLE profiles (
@@ -38,6 +38,12 @@ CREATE TABLE profiles (
 	created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
 	updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;`
+
+const addProfileCA = `ALTER TABLE profiles ADD COLUMN ca_pem TEXT NOT NULL DEFAULT ''
+	CHECK (length(CAST(ca_pem AS BLOB)) <= 65536 AND (
+		(engine='mysql' AND vendor='oracle' AND tls_mode='verify-full' AND ca_pem!='') OR
+		(engine='postgresql' AND vendor='postgresql' AND ca_pem='')
+	));`
 
 type Store struct {
 	db *sql.DB
@@ -130,14 +136,26 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE profiles DROP COLUMN role"); err != nil {
 			return fmt.Errorf("remove legacy profile role: %w", err)
 		}
-	case 2, profileSchemaVersion:
+	case 2, 3, 4, profileSchemaVersion:
 	default:
 		return errors.New("unsupported catalog version")
 	}
-	if version != profileSchemaVersion {
-		if _, err := tx.ExecContext(ctx, createArchives); err != nil {
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, createArchiveJournal+archiveIndexes+archiveIdentityTrigger); err != nil {
 			return fmt.Errorf("create archive journal: %w", err)
 		}
+	} else if version < 5 {
+		// PostgreSQL was the only vendor previously allowed to reserve archives.
+		if _, err := tx.ExecContext(ctx, migrateArchiveJournal); err != nil {
+			return fmt.Errorf("migrate archive identity: %w", err)
+		}
+	}
+	if version < 4 {
+		if _, err := tx.ExecContext(ctx, addProfileCA); err != nil {
+			return fmt.Errorf("add profile CA: %w", err)
+		}
+	}
+	if version < profileSchemaVersion {
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", profileSchemaVersion)); err != nil {
 			return fmt.Errorf("set catalog version: %w", err)
 		}
@@ -160,7 +178,7 @@ func scanProfile(row profileRow) (Profile, error) {
 	var p Profile
 	endpoint := &p.Details.Endpoint
 	err := row.Scan(&p.ID, &p.Revision, &p.Engine, &p.Vendor, &p.Details.Name,
-		&endpoint.Host, &endpoint.Port, &endpoint.Database, &endpoint.Username, &endpoint.TLSMode, &p.CreatedAt, &p.UpdatedAt)
+		&endpoint.Host, &endpoint.Port, &endpoint.Database, &endpoint.Username, &endpoint.TLSMode, &endpoint.CAPEM, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
 
@@ -194,9 +212,9 @@ func (s *Store) save(ctx context.Context, input SaveInput) (Profile, error) {
 			return Profile{}, fmt.Errorf("allocate profile ID: %w", err)
 		}
 		row := s.db.QueryRowContext(ctx, `INSERT INTO profiles
-			(id, revision, engine, vendor, name, host, port, database_name, username, tls_mode)
-			VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+profileColumns,
-			id.String(), EnginePostgreSQL, VendorPostgreSQL, d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode)
+			(id, revision, engine, vendor, name, host, port, database_name, username, tls_mode, ca_pem)
+			VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+profileColumns,
+			id.String(), input.Engine, input.Vendor, d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, e.CAPEM)
 		return scanProfile(row)
 	}
 	s.mu.Lock()
@@ -205,10 +223,10 @@ func (s *Store) save(ctx context.Context, input SaveInput) (Profile, error) {
 		return Profile{}, errPinnedProfile
 	}
 	row := s.db.QueryRowContext(ctx, `UPDATE profiles
-		SET name=?, host=?, port=?, database_name=?, username=?, tls_mode=?,
+		SET name=?, host=?, port=?, database_name=?, username=?, tls_mode=?, ca_pem=?,
 		revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-		WHERE id=? AND revision=? RETURNING `+profileColumns,
-		d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, input.ID, input.Revision)
+		WHERE id=? AND revision=? AND engine=? AND vendor=? RETURNING `+profileColumns,
+		d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, e.CAPEM, input.ID, input.Revision, input.Engine, input.Vendor)
 	p, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Profile{}, errStaleProfile

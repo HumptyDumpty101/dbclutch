@@ -26,7 +26,8 @@
   :focus-visible { @apply outline-2 outline-offset-3 outline-action; }
   fieldset { @apply min-w-0 border-0 p-0; }
   label { @apply grid min-w-0 gap-1.5 text-sm font-semibold; }
-  input, select { @apply min-h-10 min-w-0 w-full rounded-md border border-line bg-white px-3 text-sm font-normal text-ink; }
+  input, select, textarea { @apply min-h-10 min-w-0 w-full rounded-md border border-line bg-white px-3 text-sm font-normal text-ink; }
+  textarea { @apply resize-y py-2 font-mono; }
   input::placeholder { @apply text-muted opacity-85; }
   [aria-invalid="true"] { @apply border-error; }
 }

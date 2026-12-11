@@ -1,8 +1,11 @@
 import { Phase, RestoreOutcome, Status } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/models";
 import { CancelOperation, ConfirmRestore, GetOperation, PrepareRestore } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/service";
+import { Engine } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { Profile } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { ArchiveSummary } from "./backups.schemas";
 import { element } from "./dom";
+import { engineNames } from "./profiles";
+import { mysqlVersionSchema, postgresVersionSchema } from "./profiles.schemas";
 import { restoreConfirmationSchema, restoreInputSchema, restoreResultSchema } from "./restore.schemas";
 import type { RestoreOperation, RestorePreview } from "./restore.schemas";
 import type { CancelIntent, RestoreSession } from "./restore.types";
@@ -22,6 +25,8 @@ const sourceDatabase = element("restore-source-database", HTMLElement);
 const verifiedArchive = element("restore-verified-archive", HTMLElement);
 const destinationLine = element("restore-destination", HTMLElement);
 const expiry = element("restore-expiry", HTMLTimeElement);
+const mysqlRisk = element("restore-mysql-risk", HTMLParagraphElement);
+const mysqlAccount = element("restore-mysql-account", HTMLSpanElement);
 const trustSource = element("restore-trust-source", HTMLInputElement);
 const exclusiveTarget = element("restore-exclusive-target", HTMLInputElement);
 const changeTargetButton = element("change-restore-target", HTMLButtonElement);
@@ -30,12 +35,14 @@ const cancelButton = element("cancel-restore", HTMLButtonElement);
 const progress = element("restore-progress", HTMLParagraphElement);
 const bytes = element("restore-bytes", HTMLParagraphElement);
 const notice = element("restore-notice", HTMLParagraphElement);
+const cleanupWarning = element("restore-cleanup-warning", HTMLParagraphElement);
 
 const pollInterval = 500;
 const byteFormat = new Intl.NumberFormat();
 const expiryFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "numeric", second: "numeric", timeZoneName: "short" });
 const unavailable = "Restore progress is temporarily unavailable. Retrying…";
 const unknownOutcome = "The restore outcome is unknown. Inspect the destination before trying another restore.";
+const possiblePartial = "Oracle MySQL may have applied part of the restore. Use a fresh empty destination for retry.";
 const phaseMessages = {
   [Phase.PhaseQueued]: "Waiting to verify the archive…",
   [Phase.PhaseVerifying]: "Verifying the private archive copy…",
@@ -72,6 +79,7 @@ const statusMessages = {
   [Status.StatusInterrupted]: "Restore preparation was interrupted.",
   [Status.StatusTimeout]: "The restore timed out.",
   [Status.StatusCancelled]: "Restore cancelled.",
+  [Status.StatusDDLPauseRequired]: "Could not prepare the restore. Try again.",
   [Status.StatusConfirmationRequired]: "Confirmation is no longer available. Cancel and verify again.",
   [Status.StatusConfirmationExpired]: "Confirmation expired. Verify the archive and destination again.",
   [Status.StatusTargetChanged]: "The destination changed after verification. Check it and verify again.",
@@ -85,10 +93,25 @@ const statusMessages = {
   [Status.StatusSnapshotSpace]: "There is insufficient local storage for the private compressed archive copy.",
   [Status.StatusRestoreFailed]: "The native restore could not start.",
   [Status.StatusRestoreRolledBack]: "PostgreSQL rolled back the restore. No restore changes were committed.",
+  [Status.StatusRestorePossiblePartial]: possiblePartial,
   [Status.StatusRestoreUnknown]: unknownOutcome,
 } satisfies Readonly<Record<Status, string>>;
 
+const mysqlStatusMessages: Readonly<Partial<Record<Status, string>>> = {
+  [Status.StatusUnsupported]: "This restore requires a compatible Oracle MySQL 8.4 LTS destination and supported desktop platform.",
+  [Status.StatusTools]: "The bundled Oracle MySQL restore tools could not be verified.",
+  [Status.StatusAuthentication]: "Oracle MySQL rejected the destination credentials. Check the saved username and password.",
+  [Status.StatusTLS]: "TLS verification failed. Check the destination hostname and saved public CA certificates.",
+  [Status.StatusVisibility]: "Use a dedicated Oracle MySQL account with direct grants for this destination and the required catalog checks.",
+  [Status.StatusDump]: "The Oracle MySQL archive could not be read.",
+  [Status.StatusTargetLocale]: "The destination’s character set, collation, or identifier case handling is incompatible with the archive.",
+};
+
 let current: RestoreSession | undefined;
+
+function restoreStatusMessage(status: Status, session: RestoreSession): string {
+  return (session.source.engine === Engine.EngineMySQL ? mysqlStatusMessages[status] : undefined) ?? statusMessages[status];
+}
 
 function setText(element: HTMLElement, value: string): void {
   if (element.textContent !== value) element.textContent = value;
@@ -129,9 +152,9 @@ function renderPicker(session: RestoreSession): void {
   if (session.state.step !== "choose") return;
   const destinationId = session.state.destination?.id;
   const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matching = session.profiles.filter(({ details }) => {
+  const matching = session.profiles.filter(({ details, engine }) => {
     const { name, endpoint } = details;
-    const fields = [name, endpoint.host, endpoint.database].map((value) => value.toLowerCase());
+    const fields = [name, endpoint.host, endpoint.database, engineNames[engine]].map((value) => value.toLowerCase());
     return terms.every((term) => fields.some((value) => value.includes(term)));
   });
   setText(pickerStatus, matching.length ? "" : "No saved databases match your search.");
@@ -154,7 +177,7 @@ function renderPicker(session: RestoreSession): void {
     title.textContent = name;
     const address = document.createElement("span");
     address.className = "hint";
-    address.textContent = `${endpoint.database} · ${endpointLabel(endpoint.host, endpoint.port)}`;
+    address.textContent = `${engineNames[profile.engine]} · ${endpoint.database} · ${endpointLabel(endpoint.host, endpoint.port)}`;
     details.append(title, address);
     if (reason) {
       const explanation = document.createElement("span");
@@ -182,9 +205,12 @@ function clearPreview(): void {
 
 function setPreview(session: RestoreSession, preview: RestorePreview): void {
   const opening = previewPanel.hidden;
+  const mysql = session.source.engine === Engine.EngineMySQL;
+  mysqlRisk.hidden = !mysql;
+  mysqlAccount.hidden = !mysql;
   setText(sourceDatabase, preview.sourceDatabase);
   setText(verifiedArchive, session.archive.fileName);
-  setText(destinationLine, `${preview.targetName} · ${preview.targetDatabase} · ${endpointLabel(preview.targetHost, preview.targetPort)} · PostgreSQL ${preview.targetServerVersion}`);
+  setText(destinationLine, `${preview.targetName} · ${preview.targetDatabase} · ${endpointLabel(preview.targetHost, preview.targetPort)} · ${engineNames[session.source.engine]} ${preview.targetServerVersion}`);
   expiry.dateTime = preview.expiresAtUTC;
   setText(expiry, expiryFormat.format(new Date(preview.expiresAtUTC)));
   const expired = Date.now() >= Date.parse(preview.expiresAtUTC);
@@ -195,6 +221,7 @@ function setPreview(session: RestoreSession, preview: RestorePreview): void {
 
 function renderState(session: RestoreSession): void {
   const state = session.state;
+  if (state.step !== "result") setText(cleanupWarning, "");
   form.hidden = state.step !== "choose";
   const isChoosing = state.step === "choose";
   password.disabled = !isChoosing || !state.destination;
@@ -218,7 +245,7 @@ function renderState(session: RestoreSession): void {
     const checkingConfirmation = operation.phase === Phase.PhaseAwaitingConfirmation && !preview;
     setText(progress, cancelling ? "Cancelling restore…" :
       checkingConfirmation ? "Checking confirmation status…" : phaseMessages[operation.phase]);
-    setText(bytes, operation.restoredBytes ? `${byteFormat.format(operation.restoredBytes)} bytes sent to PostgreSQL` : "");
+    setText(bytes, operation.restoredBytes ? `${byteFormat.format(operation.restoredBytes)} bytes sent to ${engineNames[state.destination.engine]}` : "");
   } else {
     setText(progress, state.step === "starting" ? (cancelling ? "Cancelling restore…" : "Starting verification…") : "");
     setText(bytes, "");
@@ -255,6 +282,7 @@ function closeRestore(): void {
   archiveName.textContent = "";
   clearPreview();
   showNotice();
+  setText(cleanupWarning, "");
   dialog.close();
 }
 
@@ -273,21 +301,32 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
   const state = session.state;
   if (state.step !== "active") return;
   if (operation.restoreOutcome === RestoreOutcome.RestoreNotStarted &&
-      operation.phase === Phase.PhaseCancelled && state.action.request === "cancel") {
+      operation.phase === Phase.PhaseCancelled && state.action.request === "cancel" && !operation.cleanupWarning) {
     if (state.action.intent === "change") resetPicker(session);
     else closeRestore();
     return;
   }
 
   const destination = profileLabel(state.destination);
+  const mysql = state.destination.engine === Engine.EngineMySQL;
+  setText(cleanupWarning, mysql && operation.cleanupWarning
+    ? "Temporary restore files may remain. Restart dbclutch to retry cleanup."
+    : "");
+  if (operation.status === Status.StatusRestorePossiblePartial) {
+    finish(session, `${possiblePartial} Destination: ${destination}.`);
+    return;
+  }
   switch (operation.restoreOutcome) {
     case RestoreOutcome.RestoreApplied: {
-      const cleanup = operation.cleanupWarning ? " Restart dbclutch to clear temporary restore files." : "";
+      const cleanup = !mysql && operation.cleanupWarning ? " Restart dbclutch to clear temporary restore files." : "";
       finish(session, `Restore applied to ${destination}.${cleanup}`, "success");
       return;
     }
     case RestoreOutcome.RestoreRolledBack:
       finish(session, `${statusMessages[Status.StatusRestoreRolledBack]} Destination: ${destination}.`);
+      return;
+    case RestoreOutcome.RestorePossiblePartial:
+      finish(session, `${possiblePartial} Destination: ${destination}.`);
       return;
     case RestoreOutcome.RestoreUnknown:
     case undefined:
@@ -297,7 +336,7 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
       const space = operation.status === Status.StatusSnapshotSpace && operation.requiredBytes
         ? ` Free at least ${byteFormat.format(operation.requiredBytes)} bytes on the local dbclutch storage volume.`
         : "";
-      finish(session, `${statusMessages[operation.status]}${space}`, operation.phase === Phase.PhaseCancelled ? "" : "error");
+      finish(session, `${restoreStatusMessage(operation.status, session)}${space}`, operation.phase === Phase.PhaseCancelled ? "" : "error");
       return;
     }
     default: {
@@ -310,10 +349,12 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
 function operationMatches(session: RestoreSession, destination: Profile, operation: RestoreOperation): boolean {
   const preview = operation.restorePreview;
   const endpoint = destination.details.endpoint;
+  const versionSchema = destination.engine === Engine.EngineMySQL ? mysqlVersionSchema : postgresVersionSchema;
   return operation.archiveId === session.archive.id && operation.profileId === destination.id &&
     (!preview || (preview.archiveId === session.archive.id && preview.targetProfileId === destination.id &&
       preview.targetRevision === destination.revision && preview.targetName === destination.details.name &&
-      preview.targetHost === endpoint.host && preview.targetPort === endpoint.port && preview.targetDatabase === endpoint.database));
+      preview.targetHost === endpoint.host && preview.targetPort === endpoint.port && preview.targetDatabase === endpoint.database &&
+      versionSchema.safeParse(preview.targetServerVersion).success));
 }
 
 function applyOperation(session: RestoreSession, operation: RestoreOperation): void {
@@ -393,7 +434,7 @@ async function prepareRestore(): Promise<void> {
       return;
     }
     if (intent) closeRestore();
-    else finish(session, statusMessages[status]);
+    else finish(session, restoreStatusMessage(status, session));
   } catch {
     if (current === session) finish(session, statusMessages[Status.$zero]);
   }
@@ -427,7 +468,7 @@ async function confirmRestore(): Promise<void> {
     if (status === Status.StatusOK && operation?.id === id && operationMatches(session, state.destination, operation)) {
       applyOperation(session, operation);
     } else {
-      showNotice(statusMessages[status], "error");
+      showNotice(restoreStatusMessage(status, session), "error");
     }
   } catch {
     if (isActive(session, id)) showNotice("Could not confirm the request status. Checking restore progress…");

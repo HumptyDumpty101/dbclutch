@@ -19,15 +19,16 @@ func (s *Service) backup(ctx context.Context, op *runningOperation, input Backup
 	if err != nil {
 		return "", err
 	}
-	if profile.Engine != profiles.EnginePostgreSQL || profile.Vendor != profiles.VendorPostgreSQL {
-		return "", tooling.ErrUnsupported
-	}
-	prepared, err := s.prepare(ctx, s.bundleRoot, profile.Details.Endpoint, input.Password)
+	prepared, identity, err := s.prepareSource(ctx, profile, input)
 	input.Password = ""
 	if err != nil {
 		return "", err
 	}
 	defer prepared.Close()
+	source := prepared.Source()
+	if source.Engine != string(identity.Engine) || source.Vendor != string(identity.Vendor) {
+		return "", archive.ErrInvalid
+	}
 	if err := s.phase(ctx, op, PhaseWriting); err != nil {
 		return "", err
 	}
@@ -47,17 +48,44 @@ func (s *Service) backup(ctx context.Context, op *runningOperation, input Backup
 	}
 	// All file work and syncs complete before the directory handle is released.
 	defer dir.Close()
-	if err := s.reserve(ctx, profile, entry, prepared); err != nil {
+	if err := s.reserve(ctx, profile, entry, identity); err != nil {
 		return "", err
 	}
 	metadata := archive.Metadata{
 		ArchiveID: id, SourceProfileID: profile.ID, CreatedAtUTC: createdAt,
-		Source: prepared.Source(), Producer: prepared.Producer(),
+		Source: source, Producer: prepared.Producer(),
 	}
 	if err := s.write(ctx, dir, entry, metadata, prepared.Produce, op); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+func (s *Service) prepareSource(ctx context.Context, profile profiles.Profile, input BackupInput) (backupStream, profiles.ArchiveIdentity, error) {
+	identity := profiles.ArchiveIdentity{Engine: profile.Engine, Vendor: profile.Vendor}
+	switch {
+	case profile.Engine == profiles.EnginePostgreSQL && profile.Vendor == profiles.VendorPostgreSQL:
+		prepared, err := s.prepare(ctx, s.bundleRoot, profile.Details.Endpoint, input.Password)
+		if err != nil {
+			return nil, identity, err
+		}
+		origin := prepared.Identity()
+		identity.ClusterFingerprint, identity.DatabaseOID = origin.ClusterFingerprint, origin.DatabaseOID
+		return prepared, identity, nil
+	case profile.Engine == profiles.EngineMySQL && profile.Vendor == profiles.VendorOracle:
+		if !input.DDLPauseConfirmed {
+			return nil, identity, statusError(StatusDDLPauseRequired)
+		}
+		prepared, err := s.prepareMySQL(ctx, s.bundleRoot, profile.Details.Endpoint, input.Password)
+		if err != nil {
+			return nil, identity, err
+		}
+		origin := prepared.Identity()
+		identity.ServerFingerprint, identity.LowerCaseTableNames = origin.ServerFingerprint, origin.LowerCaseTableNames
+		return prepared, identity, nil
+	default:
+		return nil, identity, tooling.ErrUnsupported
+	}
 }
 
 func (s *Service) loadProfile(ctx context.Context, input BackupInput) (profiles.Profile, error) {
@@ -66,14 +94,13 @@ func (s *Service) loadProfile(ctx context.Context, input BackupInput) (profiles.
 	return s.journal.store.BackupProfile(ctx, input.ProfileID, input.Revision)
 }
 
-func (s *Service) reserve(ctx context.Context, profile profiles.Profile, entry profiles.ArchiveRecovery, prepared preparedBackup) error {
+func (s *Service) reserve(ctx context.Context, profile profiles.Profile, entry profiles.ArchiveRecovery, identity profiles.ArchiveIdentity) error {
 	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
 	defer cancel()
-	identity := prepared.Identity()
 	return s.journal.store.ReserveArchive(ctx, profiles.ArchiveReservation{
 		ID: entry.ID, ProfileID: entry.ProfileID, ProfileRevision: profile.Revision,
 		Basename: entry.Basename, PartialName: entry.PartialName, CreatedAtUTC: entry.CreatedAtUTC,
-		ClusterFingerprint: identity.ClusterFingerprint, DatabaseOID: identity.DatabaseOID,
+		ArchiveIdentity: identity,
 	})
 }
 

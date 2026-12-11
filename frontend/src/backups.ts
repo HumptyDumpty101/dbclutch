@@ -5,6 +5,7 @@ import {
   ListArchives,
   StartBackup,
 } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/backups/service";
+import { Engine } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { Profile } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import {
   archiveListResultSchema,
@@ -18,6 +19,8 @@ import { openRestore } from "./restore";
 
 const panel = element("backup-panel", HTMLElement);
 const form = element("backup-form", HTMLFormElement);
+const mysqlOptions = element("backup-mysql-options", HTMLDivElement);
+const ddlPause = element("backup-ddl-pause", HTMLInputElement);
 const password = element("backup-password", HTMLInputElement);
 const startButton = element("start-backup", HTMLButtonElement);
 const editorNotice = element("backup-editor-notice", HTMLParagraphElement);
@@ -58,6 +61,7 @@ const statusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.$zero]: "Could not start the backup. Try again.",
   [Status.StatusOK]: "Could not read the backup status. Check backup history.",
   [Status.StatusInvalid]: "Enter a valid password for the saved database.",
+  [Status.StatusDDLPauseRequired]: "Confirm that schema changes are paused before starting the backup.",
   [Status.StatusNotFound]: "This backup operation is no longer available. Check backup history.",
   [Status.StatusBusy]: "A backup or restore is already running.",
   [Status.StatusProfileChanged]: "The saved database changed. Reopen dbclutch and try again.",
@@ -80,6 +84,17 @@ const statusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.StatusCancelled]: "Backup cancelled.",
 };
 
+const mysqlStatusMessages: Readonly<Partial<Record<Status, string>>> = {
+  [Status.StatusUnsupported]: "Backup requires a supported Oracle MySQL 8.4 LTS server and desktop platform.",
+  [Status.StatusTools]: "The bundled Oracle MySQL backup tools could not be verified.",
+  [Status.StatusAuthentication]: "Oracle MySQL rejected authentication. Check the saved username and password.",
+  [Status.StatusTLS]: "TLS verification failed. Check the hostname and saved public CA certificates.",
+  [Status.StatusConnection]: "Could not connect to Oracle MySQL. Check the saved connection settings.",
+  [Status.StatusVisibility]: "Ask your database administrator to verify the direct grants for backup and catalog access on this Oracle MySQL account.",
+  [Status.StatusScope]: "Oracle MySQL backup requires InnoDB tables and excludes views, triggers, routines, and events.",
+  [Status.StatusDump]: "The Oracle MySQL dump failed.",
+};
+
 let selected: Profile | undefined;
 let savedProfiles: readonly Profile[] = [];
 let view = 0;
@@ -94,10 +109,17 @@ function showNotice(message = "", kind = ""): void {
   notice.dataset.kind = kind;
 }
 
+function backupStatusMessage(status: Status, source: Profile): string | undefined {
+  return (source.engine === Engine.EngineMySQL ? mysqlStatusMessages[status] : undefined) ?? statusMessages[status];
+}
+
 function syncControls(): void {
   const blocked = !selected || edited || editorBusy || job.state !== "idle";
+  const mysql = selected?.engine === Engine.EngineMySQL;
+  mysqlOptions.hidden = !mysql;
+  ddlPause.disabled = blocked || !mysql;
   password.disabled = blocked;
-  startButton.disabled = blocked;
+  startButton.disabled = blocked || (mysql && !ddlPause.checked);
   const editorMessage = edited ? "Save connection changes before starting a backup." : "";
   if (editorNotice.textContent !== editorMessage) editorNotice.textContent = editorMessage;
 
@@ -169,6 +191,7 @@ export function setBackupProfile(profile: Profile | undefined, profiles: readonl
   view++;
   historyRequest++;
   edited = false;
+  ddlPause.checked = false;
   password.value = "";
   password.removeAttribute("aria-invalid");
   showNotice();
@@ -190,6 +213,7 @@ export function setBackupEditorBusy(busy: boolean): void {
 export function markBackupEditorEdited(): void {
   if (!selected || edited) return;
   edited = true;
+  ddlPause.checked = false;
   view++;
   password.value = "";
   password.removeAttribute("aria-invalid");
@@ -221,7 +245,7 @@ function applyOperation(operation: BackupOperation): void {
     job = { state: "idle" };
     if (view === source.view) {
       if (phase === Phase.PhaseFailed) {
-        showNotice(statusMessages[operation.status] ?? "Backup failed.", "error");
+        showNotice(backupStatusMessage(operation.status, source.profile) ?? "Backup failed.", "error");
       } else {
         showNotice(phaseMessages[phase], phase === Phase.PhaseCompleted ? "success" : "");
       }
@@ -263,6 +287,7 @@ function dispatchBackup(profile: Profile) {
     profileId: profile.id,
     revision: profile.revision,
     password: password.value,
+    ddlPauseConfirmed: profile.engine === Engine.EngineMySQL && ddlPause.checked,
   });
   password.value = "";
   return input.success ? StartBackup(input.data) : undefined;
@@ -281,6 +306,7 @@ async function startBackup(): Promise<void> {
       password.focus();
       return;
     }
+    ddlPause.checked = false;
     job = { state: "starting", source };
     setProgress("Starting backup…");
     setMonitorNotice();
@@ -293,7 +319,7 @@ async function startBackup(): Promise<void> {
       if (view === source.view && document.activeElement === document.body && !cancelButton.disabled) cancelButton.focus();
       return;
     }
-    if (view === source.view) showNotice(statusMessages[status] ?? statusMessages[Status.$zero], "error");
+    if (view === source.view) showNotice(backupStatusMessage(status, source.profile) ?? statusMessages[Status.$zero], "error");
   } catch {
     if (view === source.view) showNotice(statusMessages[Status.$zero], "error");
   }
@@ -329,6 +355,10 @@ form.addEventListener("submit", (event) => {
 password.addEventListener("input", () => {
   password.removeAttribute("aria-invalid");
   showNotice();
+});
+ddlPause.addEventListener("input", () => {
+  showNotice();
+  syncControls();
 });
 cancelButton.addEventListener("click", () => { void cancelBackup(); });
 reloadButton.addEventListener("click", () => {

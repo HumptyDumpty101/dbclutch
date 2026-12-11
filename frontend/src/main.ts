@@ -3,14 +3,18 @@ import {
   ListProfiles,
   SaveProfile,
   TestConnection,
+  TestMySQLConnection,
 } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/service";
-import { ConnectionStatus, TLSMode } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
+import { ConnectionStatus, Engine, TLSMode, Vendor } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
 import type { Endpoint, FieldError, Profile, SaveInput } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
-import { profilesSchema, saveResultSchema, testResultSchema, tlsSchema } from "./profiles.schemas";
+import { engineNames } from "./profiles";
+import { engineSchema, mysqlVersionSchema, postgresVersionSchema, profilesSchema, saveResultSchema, testResultSchema, tlsSchema } from "./profiles.schemas";
 import { markBackupEditorEdited, setBackupEditorBusy, setBackupProfile } from "./backups";
 import { element } from "./dom";
 
 const heading = element("editor-heading", HTMLHeadingElement);
+const engineLabel = element("editor-engine", HTMLSpanElement);
+const engineDescription = element("engine-description", HTMLParagraphElement);
 const catalogState = element("catalog-state", HTMLParagraphElement);
 const profileCount = element("profile-count", HTMLSpanElement);
 const profileList = element("profile-list", HTMLUListElement);
@@ -22,21 +26,29 @@ const saveButton = element("save-profile", HTMLButtonElement);
 const testButton = element("test-connection", HTMLButtonElement);
 const notice = element("operation-status", HTMLDivElement);
 const validationErrors = element("validation-errors", HTMLUListElement);
+const tlsDescription = element("tls-description", HTMLParagraphElement);
+const caField = element("mysql-ca-field", HTMLLabelElement);
 
 const controls = {
+  engine: element("engine", HTMLSelectElement),
   name: element("name", HTMLInputElement),
   host: element("host", HTMLInputElement),
   port: element("port", HTMLInputElement),
   database: element("database", HTMLInputElement),
   username: element("username", HTMLInputElement),
   tlsMode: element("tlsMode", HTMLSelectElement),
+  caPem: element("caPem", HTMLTextAreaElement),
   password: element("password", HTMLInputElement),
 };
 
 const controlsById: ReadonlyMap<string, HTMLElement> = new Map(Object.entries(controls));
+const engineSettings = {
+  [Engine.EnginePostgreSQL]: { vendor: Vendor.VendorPostgreSQL, defaultPort: 5432, databaseLength: 63, usernameLength: 63 },
+  [Engine.EngineMySQL]: { vendor: Vendor.VendorOracle, defaultPort: 3306, databaseLength: 64, usernameLength: 32 },
+} as const;
 const defaultEndpoint = {
   host: "",
-  port: 5432,
+  port: engineSettings[Engine.EnginePostgreSQL].defaultPort,
   database: "",
   username: "",
   tlsMode: TLSMode.TLSVerifyFull,
@@ -44,7 +56,7 @@ const defaultEndpoint = {
 
 const connectionMessages = {
   [ConnectionStatus.$zero]: "Could not test the connection. Try again.",
-  [ConnectionStatus.ConnectionOK]: "Connected to PostgreSQL",
+  [ConnectionStatus.ConnectionOK]: "Connected.",
   [ConnectionStatus.ConnectionInvalid]: "Check the connection fields and enter the password again.",
   [ConnectionStatus.ConnectionAuth]: "PostgreSQL rejected authentication. Check the username and password.",
   [ConnectionStatus.ConnectionTLS]: "TLS verification failed. Check the hostname and trusted certificate.",
@@ -55,8 +67,17 @@ const connectionMessages = {
   [ConnectionStatus.ConnectionBusy]: "A connection test is running. Try again shortly.",
 } satisfies Readonly<Record<ConnectionStatus, string>>;
 
+const mysqlConnectionMessages: Readonly<Partial<Record<ConnectionStatus, string>>> = {
+  [ConnectionStatus.ConnectionAuth]: "Oracle MySQL rejected authentication. Check the username and password.",
+  [ConnectionStatus.ConnectionTLS]: "TLS verification failed. Check the hostname and saved public CA certificates.",
+  [ConnectionStatus.ConnectionDatabase]: "Oracle MySQL could not find the requested database.",
+  [ConnectionStatus.ConnectionVersion]: "This connection requires an Oracle MySQL 8.4 LTS server.",
+  [ConnectionStatus.ConnectionUnavailable]: "Could not connect to Oracle MySQL. Check the server and connection settings.",
+};
+
 let savedProfiles: readonly Profile[] = [];
 let selected: Profile | undefined;
+let portEdited = false;
 
 function setNotice(message = "", kind = ""): void {
   notice.textContent = message;
@@ -104,7 +125,7 @@ function renderProfiles(): void {
     const { database, host, port, username } = profile.details.endpoint;
     const databaseDetails = document.createElement("span");
     databaseDetails.className = "profile-meta";
-    databaseDetails.textContent = databaseDetails.title = `${database} · ${username}`;
+    databaseDetails.textContent = databaseDetails.title = `${engineNames[profile.engine]} · ${database} · ${username}`;
 
     const address = document.createElement("span");
     address.className = "profile-meta";
@@ -123,16 +144,44 @@ function renderProfiles(): void {
   }));
 }
 
+function syncEngineControls(engine: keyof typeof engineSettings): void {
+  const mysql = engine === Engine.EngineMySQL;
+  const settings = engineSettings[engine];
+  engineLabel.textContent = controls.engine.selectedOptions.item(0)?.textContent ?? engineNames[engine];
+  controls.database.placeholder = mysql ? "e.g. reporting" : "postgres";
+  controls.database.maxLength = settings.databaseLength;
+  controls.username.maxLength = settings.usernameLength;
+  const localOnly = controls.tlsMode.querySelector(`option[value="${TLSMode.TLSLocalOnly}"]`);
+  if (localOnly instanceof HTMLOptionElement) {
+    localOnly.disabled = mysql;
+    localOnly.hidden = mysql;
+  }
+  if (mysql) controls.tlsMode.value = TLSMode.TLSVerifyFull;
+  tlsDescription.textContent = mysql
+    ? "Oracle MySQL requires verification of the server certificate and hostname."
+    : "Uses system-trusted certificates. Unencrypted mode requires a loopback IP.";
+  caField.hidden = !mysql;
+  controls.caPem.disabled = !mysql;
+  controls.caPem.required = mysql;
+}
+
 function openProfile(profile?: Profile): void {
   selected = profile;
+  portEdited = false;
+  const engine = engineSchema.parse(profile?.engine ?? Engine.EnginePostgreSQL);
   const endpoint = profile?.details.endpoint ?? defaultEndpoint;
   heading.textContent = profile?.details.name ?? "Add database";
+  controls.engine.value = engine;
+  controls.engine.disabled = Boolean(profile);
+  engineDescription.hidden = !profile;
   controls.name.value = profile?.details.name ?? "";
   controls.host.value = endpoint.host;
   controls.port.value = String(endpoint.port);
   controls.database.value = endpoint.database;
   controls.username.value = endpoint.username;
   controls.tlsMode.value = endpoint.tlsMode;
+  controls.caPem.value = profile?.details.endpoint.caPem ?? "";
+  syncEngineControls(engine);
   controls.password.value = "";
   setBackupProfile(profile, savedProfiles);
   clearFeedback();
@@ -140,13 +189,14 @@ function openProfile(profile?: Profile): void {
   renderProfiles();
 }
 
-function readEndpoint(): Endpoint {
+function readEndpoint(engine: Engine): Endpoint {
   return {
     host: controls.host.value,
     port: Number.isInteger(controls.port.valueAsNumber) ? controls.port.valueAsNumber : 0,
     database: controls.database.value,
     username: controls.username.value,
-    tlsMode: tlsSchema.parse(controls.tlsMode.value),
+    tlsMode: engine === Engine.EngineMySQL ? TLSMode.TLSVerifyFull : tlsSchema.parse(controls.tlsMode.value),
+    ...(engine === Engine.EngineMySQL ? { caPem: controls.caPem.value } : {}),
   };
 }
 
@@ -172,11 +222,14 @@ async function saveProfile(): Promise<void> {
   setNotice("Saving database…");
 
   try {
+    const engine = engineSchema.parse(controls.engine.value);
     const input: SaveInput = {
       id: selected?.id ?? "",
       revision: selected?.revision ?? 0,
+      engine,
+      vendor: engineSettings[engine].vendor,
       details: {
-        endpoint: readEndpoint(),
+        endpoint: readEndpoint(engine),
         name: controls.name.value,
       },
     };
@@ -213,15 +266,20 @@ async function testConnection(): Promise<void> {
   setNotice("Testing connection…");
 
   try {
-    const pending = TestConnection(readEndpoint(), controls.password.value);
+    const engine = engineSchema.parse(controls.engine.value);
+    const mysql = engine === Engine.EngineMySQL;
+    const test = mysql ? TestMySQLConnection : TestConnection;
+    const pending = test(readEndpoint(engine), controls.password.value);
     controls.password.value = "";
     const result = testResultSchema.parse(await pending);
     setBusy(false);
     if (result.status === ConnectionStatus.ConnectionOK) {
-      setNotice(`${connectionMessages[result.status]} ${result.serverVersion ?? "17"}.`, "success");
+      const version = (mysql ? mysqlVersionSchema : postgresVersionSchema).parse(result.serverVersion);
+      setNotice(`Connected to ${engineNames[engine]} ${version}.`, "success");
       testButton.focus();
     } else {
-      setNotice(connectionMessages[result.status], "error");
+      const message = (mysql ? mysqlConnectionMessages[result.status] : undefined) ?? connectionMessages[result.status];
+      setNotice(message, "error");
       if (result.errors?.length) {
         showErrors(result.errors);
       } else {
@@ -255,6 +313,12 @@ form.addEventListener("input", (event) => {
     markBackupEditorEdited();
   }
 });
+controls.engine.addEventListener("change", () => {
+  const engine = engineSchema.parse(controls.engine.value);
+  if (!portEdited) controls.port.value = String(engineSettings[engine].defaultPort);
+  syncEngineControls(engine);
+});
+controls.port.addEventListener("input", () => { portEdited = true; });
 controls.password.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();

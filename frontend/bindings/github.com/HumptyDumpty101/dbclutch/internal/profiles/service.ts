@@ -34,3 +34,10 @@ export function SaveProfile(input: $models.SaveInput): $CancellablePromise<$mode
 export function TestConnection(endpoint: $models.Endpoint, password: string): $CancellablePromise<$models.ConnectionResult> {
     return $Call.ByID(2524636560, endpoint, password);
 }
+
+/**
+ * TestMySQLConnection uses the password once to check a verified Oracle MySQL connection.
+ */
+export function TestMySQLConnection(endpoint: $models.Endpoint, password: string): $CancellablePromise<$models.ConnectionResult> {
+    return $Call.ByID(298891146, endpoint, password);
+}

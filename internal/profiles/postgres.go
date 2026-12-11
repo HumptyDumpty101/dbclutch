@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -72,8 +71,7 @@ func postgresConfig(endpoint Endpoint, password string) (*pgconn.Config, error) 
 
 // PostgresConfig validates PostgreSQL connection inputs and provides the shared TLS policy.
 func PostgresConfig(endpoint Endpoint, password string) (Endpoint, *pgconn.Config, error) {
-	if len(validateEndpoint(&endpoint)) != 0 || password == "" || len(password) > maxPasswordBytes ||
-		!utf8.ValidString(password) || strings.ContainsRune(password, 0) {
+	if len(validateEndpoint(&endpoint)) != 0 || !validPassword(password) {
 		return Endpoint{}, nil, ErrInvalidPostgresInput
 	}
 	config, err := postgresConfig(endpoint, password)
