@@ -33,7 +33,7 @@ func TestJournalRecoveryAfterProcessExit(t *testing.T) {
 		{stage: "staged", expectReady: true},
 		{stage: "staged", mutation: "damaged partial", expectPartial: true},
 		{stage: "staged", mutation: "foreign final"},
-		{stage: "linked", expectReady: true},
+		{stage: "published", expectReady: true},
 		{stage: "ready", expectReady: true},
 		{stage: "cleaned", expectReady: true},
 	}
@@ -42,7 +42,11 @@ func TestJournalRecoveryAfterProcessExit(t *testing.T) {
 			root := testDataRoot(t)
 			store := openTestStore(t, root)
 			profile := saveTestProfile(t, store, nil)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
 			runCrashFixture(t, root, tc.stage)
+			store = openTestStore(t, root)
 			_, final, partial := fixturePaths(t, root, profile.ID)
 			const foreign = "foreign fixture bytes"
 			switch tc.mutation {
@@ -175,7 +179,7 @@ func TestJournalCrashFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	exitAt(stage, "reserved")
-	file, err := dir.OpenFile(entry.PartialName, os.O_CREATE|os.O_EXCL|os.O_RDWR, privateFile)
+	file, err := createPartial(dir, entry.PartialName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,10 +215,14 @@ func TestJournalCrashFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	exitAt(stage, "staged")
-	if err := dir.Link(entry.PartialName, entry.Basename); err != nil {
+	file, err = matchingPartial(ctx, dir, entry)
+	if err != nil || file == nil {
+		t.Fatalf("open staged fixture: %v", err)
+	}
+	if err := errors.Join(publishPartial(ctx, dir, file, entry), file.Close()); err != nil {
 		t.Fatal(err)
 	}
-	exitAt(stage, "linked")
+	exitAt(stage, "published")
 	if err := syncDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +230,14 @@ func TestJournalCrashFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	exitAt(stage, "ready")
-	if err := dir.Remove(entry.PartialName); err != nil {
+	file, err = matchingPartial(ctx, dir, entry)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if file != nil {
+		if err := errors.Join(removePartial(file, dir, entry.PartialName), file.Close()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	exitAt(stage, "cleaned")
 	t.Fatalf("unknown crash stage %q", stage)

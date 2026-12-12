@@ -12,8 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const restoreSpoolDir = ".restore-spool"
-
 func openRestoreSpool(root *os.Root, requiredBytes int64) (*os.File, error) {
 	dir, err := openPrivateDir(root, restoreSpoolDir, true)
 	if err != nil {
@@ -112,4 +110,8 @@ func checkRestoreSpace(file *os.File, requiredBytes int64) error {
 		return restoreSpaceError(requiredBytes)
 	}
 	return nil
+}
+
+func isRestoreDiskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC)
 }

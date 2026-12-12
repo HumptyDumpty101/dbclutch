@@ -457,8 +457,6 @@ func classifyRestore(err error) Status {
 		return StatusTargetBusy
 	case errors.Is(err, postgres.ErrTargetChanged), errors.Is(err, mysql.ErrTargetChanged), errors.Is(err, mariadb.ErrTargetChanged), errors.Is(err, mongodb.ErrTargetChanged):
 		return StatusTargetChanged
-	case errors.Is(err, errRestoreSnapshotUnsupported):
-		return StatusUnsupported
 	case errors.Is(err, errRestoreSnapshotSpace), errors.Is(err, syscall.ENOSPC):
 		return StatusSnapshotSpace
 	case errors.Is(err, postgres.ErrRestoreReplay), errors.Is(err, mysql.ErrRestoreReplay), errors.Is(err, mariadb.ErrRestoreReplay), errors.Is(err, mongodb.ErrRestoreReplay):

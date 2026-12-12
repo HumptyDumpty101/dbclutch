@@ -11,7 +11,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -145,9 +144,6 @@ func TestMySQLProfileValidation(t *testing.T) {
 func TestMySQLProfileMigrationPreservesV3Archives(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "data")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(dir, "profiles.sqlite3")
 	prepareV2Catalog(t, ctx, path)
 	legacy, err := sql.Open("sqlite", catalogDSN(path))

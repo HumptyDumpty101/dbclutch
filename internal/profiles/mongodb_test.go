@@ -91,9 +91,6 @@ func TestMongoDBProfileProbeValidatesAndClassifies(t *testing.T) {
 func TestMongoDBCatalogMigratesV6AndKeepsBackupIdentity(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data", "profiles.sqlite3")
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
 	ca := mysqlTestCertificate(t, true)
 	createMongoDBLegacyV6(t, path, ca)
 	store, err := Open(ctx, path)
@@ -190,13 +187,7 @@ func TestMongoDBCatalogMigratesV6AndKeepsBackupIdentity(t *testing.T) {
 
 func createMongoDBLegacyV6(t *testing.T, path, ca string) {
 	t.Helper()
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	prepareLegacyCatalogFile(t, path)
 	legacy, err := sql.Open("sqlite", catalogDSN(path)+"&_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)

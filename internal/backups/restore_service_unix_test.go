@@ -95,38 +95,6 @@ func (f *restoreServiceFixture) start(t *testing.T) string {
 	return result.Operation.ID
 }
 
-func awaitRestorePreview(t *testing.T, service *Service, id string) Operation {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	poll := time.NewTicker(time.Millisecond)
-	defer poll.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			t.Fatal("restore did not offer confirmation")
-		case <-poll.C:
-			reply := service.GetOperation(ctx, id)
-			if reply.Operation == nil {
-				t.Fatalf("poll restore: %+v", reply)
-			}
-			switch reply.Operation.Phase {
-			case PhaseAwaitingConfirmation:
-				if reply.Operation.RestorePreview == nil {
-					t.Fatal("restore is awaiting confirmation without a preview")
-				}
-				return *reply.Operation
-			case PhaseCompleted, PhaseFailed, PhaseCancelled:
-				t.Fatalf("restore finished before confirmation: %+v", *reply.Operation)
-			}
-		}
-	}
-}
-
-func confirmation(op Operation) RestoreConfirmation {
-	return RestoreConfirmation{OperationID: op.ID, Token: op.RestorePreview.Token, TrustSource: true, ExclusiveTarget: true}
-}
-
 func TestRestoreServiceRestoresVerifiedOriginalOnce(t *testing.T) {
 	for _, replace := range []bool{false, true} {
 		name := "mutated original inode"

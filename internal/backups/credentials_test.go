@@ -18,8 +18,8 @@ const (
 
 func TestCredentialRecoveryAfterProcessExit(t *testing.T) {
 	root := testDataRoot(t)
-	store := openTestStore(t, root)
 	runCrashFixture(t, root, fixtureCredentialStage)
+	store := openTestStore(t, root)
 
 	staging := filepath.Join(root, fixtureCredentialRoot)
 	for _, name := range []string{fixtureCleanJob, fixtureMixedJob} {

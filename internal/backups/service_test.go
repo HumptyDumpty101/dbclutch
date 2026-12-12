@@ -56,7 +56,7 @@ func (p preparedFixture) Produce(ctx context.Context, dst io.Writer) error {
 func testDataRoot(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "data")
-	if err := os.Mkdir(root, privateDir); err != nil {
+	if err := createTestDataRoot(root); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -247,10 +247,14 @@ func TestBackupServiceFailurePreservesExistingFiles(t *testing.T) {
 				return preparedFixture{produce: tc.producer}, nil
 			}
 			if tc.syncErr != nil {
-				s.journal.sync = func(*os.Root) error { return tc.syncErr }
+				s.journal.sync = func(*storageDir) error { return tc.syncErr }
 			}
-			dir, final, partial := fixturePaths(t, root, profile.ID)
-			if err := os.Mkdir(dir, privateDir); err != nil {
+			_, final, partial := fixturePaths(t, root, profile.ID)
+			dir, err := openPrivateDir(s.journal.archives, profile.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dir.Close(); err != nil {
 				t.Fatal(err)
 			}
 			preserved := ""
@@ -347,7 +351,7 @@ func TestBackupCancellationAfterLinkCompletes(t *testing.T) {
 			close(release)
 		}
 	}()
-	s.journal.sync = func(dir *os.Root) error {
+	s.journal.sync = func(dir *storageDir) error {
 		if _, err := os.Lstat(final); err == nil {
 			select {
 			case <-linked:
@@ -445,7 +449,7 @@ func TestBackupRecoversAfterPublicationSyncError(t *testing.T) {
 	manager := openTestManager(t, store, root)
 	s := manager.Service()
 	_, final, partial := fixturePaths(t, root, profile.ID)
-	s.journal.sync = func(dir *os.Root) error {
+	s.journal.sync = func(dir *storageDir) error {
 		if _, err := os.Lstat(final); err == nil {
 			return os.ErrPermission
 		}
@@ -467,4 +471,36 @@ func TestBackupRecoversAfterPublicationSyncError(t *testing.T) {
 		t.Fatalf("archive absent after recovery: %+v", recovered)
 	}
 	mustNotExist(t, partial)
+}
+
+func awaitRestorePreview(t *testing.T, service *Service, id string) Operation {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("restore did not offer confirmation")
+		case <-poll.C:
+			reply := service.GetOperation(ctx, id)
+			if reply.Operation == nil {
+				t.Fatalf("poll restore: %+v", reply)
+			}
+			switch reply.Operation.Phase {
+			case PhaseAwaitingConfirmation:
+				if reply.Operation.RestorePreview == nil {
+					t.Fatal("restore is awaiting confirmation without a preview")
+				}
+				return *reply.Operation
+			case PhaseCompleted, PhaseFailed, PhaseCancelled:
+				t.Fatalf("restore finished before confirmation: %+v", *reply.Operation)
+			}
+		}
+	}
+}
+
+func confirmation(op Operation) RestoreConfirmation {
+	return RestoreConfirmation{OperationID: op.ID, Token: op.RestorePreview.Token, TrustSource: true, ExclusiveTarget: true}
 }

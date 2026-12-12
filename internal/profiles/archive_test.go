@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,9 +40,6 @@ CREATE INDEX archives_recovery ON archives(id)
 func TestArchiveMigrationPreservesV2ProfileAndBackupIdentity(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data", "profiles.sqlite3")
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
 	prepareV2Catalog(t, ctx, path)
 	store, err := Open(ctx, path)
 	if err != nil {
@@ -108,13 +104,7 @@ func TestArchiveMigrationPreservesV2ProfileAndBackupIdentity(t *testing.T) {
 
 func prepareV2Catalog(t *testing.T, ctx context.Context, path string) {
 	t.Helper()
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	prepareLegacyCatalogFile(t, path)
 	legacy, err := sql.Open("sqlite", catalogDSN(path))
 	if err != nil {
 		t.Fatal(err)
@@ -133,9 +123,6 @@ func prepareV2Catalog(t *testing.T, ctx context.Context, path string) {
 func TestArchiveMigrationPreservesV4JournalAndPersistsOracleIdentity(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data", "profiles.sqlite3")
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
 	prepareV2Catalog(t, ctx, path)
 	legacy, err := sql.Open("sqlite", catalogDSN(path))
 	if err != nil {

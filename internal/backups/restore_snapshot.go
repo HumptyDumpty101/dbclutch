@@ -8,17 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"syscall"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
 )
 
 const restoreFreeSpaceReserve = 64 << 20
 
-var (
-	errRestoreSnapshotUnsupported = errors.New("private restore snapshots are unavailable on this platform")
-	errRestoreSnapshotSpace       = errors.New("insufficient space for the private restore snapshot")
-)
+var errRestoreSnapshotSpace = errors.New("insufficient space for the private restore snapshot")
 
 type restoreSnapshotEntry struct {
 	ArchiveID       string
@@ -33,7 +29,7 @@ type restoreSnapshot struct {
 }
 
 // prepareRestoreSnapshot borrows the managed root and opened source. The caller owns the returned snapshot.
-func prepareRestoreSnapshot(ctx context.Context, root *os.Root, source *os.File, expected restoreSnapshotEntry) (_ *restoreSnapshot, result error) {
+func prepareRestoreSnapshot(ctx context.Context, root *storageDir, source *os.File, expected restoreSnapshotEntry) (_ *restoreSnapshot, result error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -71,7 +67,7 @@ func prepareRestoreSnapshot(ctx context.Context, root *os.Root, source *os.File,
 		}
 	}()
 	if err := copyRestoreSnapshot(ctx, spool, source, expected.SizeBytes, digest); err != nil {
-		if errors.Is(err, syscall.ENOSPC) {
+		if isRestoreDiskFull(err) {
 			return nil, errors.Join(err, restoreSpaceError(requiredBytes))
 		}
 		return nil, err
