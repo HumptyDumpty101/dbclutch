@@ -45,6 +45,7 @@ export interface Endpoint {
     "username": string;
     "tlsMode": TLSMode;
     "caPem"?: string;
+    "authDatabase"?: string;
 }
 
 /**
@@ -59,6 +60,7 @@ export enum Engine {
     EnginePostgreSQL = "postgresql",
     EngineMySQL = "mysql",
     EngineMariaDB = "mariadb",
+    EngineMongoDB = "mongodb",
 };
 
 export interface FieldError {
@@ -108,4 +110,5 @@ export enum Vendor {
     VendorPostgreSQL = "postgresql",
     VendorOracle = "oracle",
     VendorMariaDB = "mariadb",
+    VendorMongoDB = "mongodb",
 };

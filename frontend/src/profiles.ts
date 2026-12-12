@@ -5,6 +5,7 @@ export const vendorNames = {
   [Vendor.VendorPostgreSQL]: "PostgreSQL",
   [Vendor.VendorOracle]: "Oracle MySQL",
   [Vendor.VendorMariaDB]: "MariaDB",
+  [Vendor.VendorMongoDB]: "MongoDB",
 } satisfies Readonly<Record<Vendor, string>>;
 
 export function isMySQLFamily(engine: Engine): boolean {

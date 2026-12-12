@@ -27,6 +27,8 @@ const destinationLine = element("restore-destination", HTMLElement);
 const expiry = element("restore-expiry", HTMLTimeElement);
 const mysqlRisk = element("restore-mysql-risk", HTMLParagraphElement);
 const mysqlAccount = element("restore-mysql-account", HTMLSpanElement);
+const mongoInstance = element("restore-mongodb-instance", HTMLSpanElement);
+const trustText = element("restore-trust-text", HTMLSpanElement);
 const trustSource = element("restore-trust-source", HTMLInputElement);
 const exclusiveTarget = element("restore-exclusive-target", HTMLInputElement);
 const changeTargetButton = element("change-restore-target", HTMLButtonElement);
@@ -80,6 +82,7 @@ const statusMessages = {
   [Status.StatusTimeout]: "The restore timed out.",
   [Status.StatusCancelled]: "Restore cancelled.",
   [Status.StatusDDLPauseRequired]: "Could not prepare the restore. Try again.",
+  [Status.StatusQuiescenceRequired]: "Could not prepare the restore. Try again.",
   [Status.StatusConfirmationRequired]: "Confirmation is no longer available. Cancel and verify again.",
   [Status.StatusConfirmationExpired]: "Confirmation expired. Verify the archive and destination again.",
   [Status.StatusTargetChanged]: "The destination changed after verification. Check it and verify again.",
@@ -119,11 +122,23 @@ const mariaDBStatusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.StatusTargetLocale]: mysqlStatusMessages[Status.StatusTargetLocale],
 };
 
+const mongoDBStatusMessages: Readonly<Partial<Record<Status, string>>> = {
+  [Status.StatusUnsupported]: "Restore requires standalone MongoDB 8.0 with stable FCV 8.0 and a supported desktop platform.",
+  [Status.StatusTools]: "The bundled MongoDB restore tools could not be verified.",
+  [Status.StatusAuthentication]: "MongoDB rejected authentication. Check the saved username, password, and authentication database.",
+  [Status.StatusTLS]: "TLS verification failed. Check the hostname, public CA, and standalone server certificate.",
+  [Status.StatusVisibility]: "Use a dedicated MongoDB account with scoped grants for the destination and catalog checks.",
+  [Status.StatusDump]: "The MongoDB archive could not be read.",
+  [Status.StatusTargetIdentity]: "Could not verify the MongoDB destination’s identity. Check the administrator-provisioned instance marker.",
+  [Status.StatusTargetSource]: "The destination has the source database name and MongoDB instance identity. Choose a separate database, or ask your administrator to check a cloned instance’s identity.",
+};
+
 let current: RestoreSession | undefined;
 
 function restoreStatusMessage(status: Status, session: RestoreSession): string {
   const engine = session.source.engine;
-  const messages = engine === Engine.EngineMariaDB ? mariaDBStatusMessages :
+  const messages = engine === Engine.EngineMongoDB ? mongoDBStatusMessages :
+    engine === Engine.EngineMariaDB ? mariaDBStatusMessages :
     engine === Engine.EngineMySQL ? mysqlStatusMessages : statusMessages;
   return messages[status] ?? statusMessages[status];
 }
@@ -220,11 +235,14 @@ function clearPreview(): void {
 
 function setPreview(session: RestoreSession, preview: RestorePreview): void {
   const opening = previewPanel.hidden;
-  const mysql = isMySQLFamily(session.source.engine);
-  mysqlRisk.hidden = !mysql;
-  mysqlAccount.hidden = !mysql;
+  const mongodb = session.source.engine === Engine.EngineMongoDB;
+  const mayPartiallyApply = mongodb || isMySQLFamily(session.source.engine);
+  mysqlRisk.hidden = !mayPartiallyApply;
+  mysqlAccount.hidden = !mayPartiallyApply;
+  mongoInstance.hidden = !mongodb;
+  setText(trustText, mongodb ? "I trust this source and the data and collection definitions in its archive." : "I trust this source and the SQL in its archive.");
   const vendor = vendorNames[session.source.vendor];
-  if (mysql) setText(mysqlRisk, `${vendor} can commit changes during restore. Failure or cancellation can leave changes in the destination. Retry only with a fresh, empty database.`);
+  if (mayPartiallyApply) setText(mysqlRisk, `${vendor} can commit changes during restore. Failure or cancellation can leave changes in the destination. Retry only with a fresh, empty database.`);
   setText(sourceDatabase, preview.sourceDatabase);
   setText(verifiedArchive, session.archive.fileName);
   setText(destinationLine, `${preview.targetName} · ${preview.targetDatabase} · ${endpointLabel(preview.targetHost, preview.targetPort)} · ${vendor} ${preview.targetServerVersion}`);
@@ -325,11 +343,11 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
   }
 
   const destination = profileLabel(state.destination);
-  const mysql = isMySQLFamily(state.destination.engine);
-  const partialMessage = mysql
+  const mayPartiallyApply = state.destination.engine === Engine.EngineMongoDB || isMySQLFamily(state.destination.engine);
+  const partialMessage = mayPartiallyApply
     ? `${vendorNames[state.destination.vendor]} may have applied part of the restore. Use a fresh empty destination for retry.`
     : possiblePartial;
-  setText(cleanupWarning, mysql && operation.cleanupWarning
+  setText(cleanupWarning, mayPartiallyApply && operation.cleanupWarning
     ? "Temporary restore files may remain. Restart dbclutch to retry cleanup."
     : "");
   if (operation.status === Status.StatusRestorePossiblePartial) {
@@ -338,7 +356,7 @@ function finishOperation(session: RestoreSession, operation: RestoreOperation): 
   }
   switch (operation.restoreOutcome) {
     case RestoreOutcome.RestoreApplied: {
-      const cleanup = !mysql && operation.cleanupWarning ? " Restart dbclutch to clear temporary restore files." : "";
+      const cleanup = !mayPartiallyApply && operation.cleanupWarning ? " Restart dbclutch to clear temporary restore files." : "";
       finish(session, `Restore applied to ${destination}.${cleanup}`, "success");
       return;
     }

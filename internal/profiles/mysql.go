@@ -49,12 +49,19 @@ func validateMySQLEndpoint(endpoint *Endpoint) ([]FieldError, *x509.CertPool) {
 
 func validateSQLEndpoint(endpoint *Endpoint, validSchema func(string) bool, vendor string) ([]FieldError, *x509.CertPool) {
 	issues := validateAddress(endpoint)
+	if endpoint.AuthDatabase != "" {
+		issues = append(issues, FieldError{"authDatabase", "Clear the MongoDB authentication database for a " + vendor + " connection."})
+	}
 	if !validSchema(endpoint.Database) {
 		issues = append(issues, FieldError{"database", "Enter a non-system database name with 1 to 64 letters, digits, underscores or hyphens. Start with a letter, digit or underscore."})
 	}
 	if len(endpoint.Username) > maxMySQLUserBytes || !username.MatchString(endpoint.Username) {
 		issues = append(issues, FieldError{"username", "Use 1 to 32 letters, digits, underscores, periods, hyphens or @. Start with a letter, digit or underscore."})
 	}
+	return validateVerifiedTLS(endpoint, vendor, issues)
+}
+
+func validateVerifiedTLS(endpoint *Endpoint, vendor string, issues []FieldError) ([]FieldError, *x509.CertPool) {
 	if endpoint.TLSMode != TLSVerifyFull {
 		issues = append(issues, FieldError{"tlsMode", vendor + " requires TLS with server identity verification."})
 	}

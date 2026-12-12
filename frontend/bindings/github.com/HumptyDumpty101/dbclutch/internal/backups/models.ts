@@ -15,6 +15,7 @@ export interface BackupInput {
     "revision": number;
     "password": string;
     "ddlPauseConfirmed": boolean;
+    "quiescenceConfirmed": boolean;
 }
 
 export interface Operation {
@@ -128,6 +129,7 @@ export enum Status {
     StatusConnection = "connection",
     StatusVisibility = "visibility",
     StatusDDLPauseRequired = "ddl_pause_required",
+    StatusQuiescenceRequired = "quiescence_required",
     StatusScope = "scope",
     StatusSource = "source",
     StatusDump = "dump",

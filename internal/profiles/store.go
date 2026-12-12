@@ -15,13 +15,15 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const profileSchemaVersion = 6
+const profileSchemaVersion = 7
 
 var errStaleProfile = errors.New("profile revision no longer current")
 var errPinnedProfile = errors.New("profile is in use by a restore")
 
-const profileColumns = `id, revision, engine, vendor, name, host, port, database_name,
+const legacyProfileColumns = `id, revision, engine, vendor, name, host, port, database_name,
 	username, tls_mode, ca_pem, created_at, updated_at`
+
+const profileColumns = legacyProfileColumns + `, auth_database`
 
 const profileTableFields = `
 	id TEXT PRIMARY KEY NOT NULL,
@@ -37,10 +39,18 @@ const profileTableFields = `
 	created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
 	updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`
 
-const createProfilesWithCA = `CREATE TABLE profiles (` + profileTableFields + `,
+const createMongoDBProfiles = `CREATE TABLE profiles (` + profileTableFields + `,
+	auth_database TEXT NOT NULL DEFAULT '' CHECK (
+		(engine='mongodb' AND vendor='mongodb' AND length(auth_database) BETWEEN 1 AND 63 AND
+			length(auth_database)=length(CAST(auth_database AS BLOB)) AND
+			substr(auth_database,1,1) GLOB '[A-Za-z0-9_]' AND auth_database NOT GLOB '*[^A-Za-z0-9_-]*' AND
+			lower(auth_database) NOT IN ('local', 'config', 'dbclutch_meta') AND
+			(lower(auth_database)!='admin' OR auth_database='admin')) OR
+		(engine!='mongodb' AND auth_database='')
+	),
 	ca_pem TEXT NOT NULL DEFAULT '' CHECK (length(CAST(ca_pem AS BLOB)) <= 65536 AND (
-		(((engine='mysql' AND vendor='oracle') OR (engine='mariadb' AND vendor='mariadb'))
-			AND tls_mode='verify-full' AND ca_pem!='') OR
+		(((engine='mysql' AND vendor='oracle') OR (engine='mariadb' AND vendor='mariadb') OR
+			(engine='mongodb' AND vendor='mongodb')) AND tls_mode='verify-full' AND ca_pem!='') OR
 		(engine='postgresql' AND vendor='postgresql' AND ca_pem='')
 	))
 ) STRICT;`
@@ -53,15 +63,15 @@ const addProfileCA = `ALTER TABLE profiles ADD COLUMN ca_pem TEXT NOT NULL DEFAU
 
 // Keep foreign keys enabled throughout the migration. Renaming the old profile
 // table redirects the old journal's references before the new tables are copied.
-const migrateMariaDBCatalog = `
+const migrateMongoDBCatalog = `
 ALTER TABLE archives RENAME TO legacy_archives;
 ALTER TABLE profiles RENAME TO legacy_profiles;
-` + createProfilesWithCA + createArchiveJournal + `
-INSERT INTO profiles (` + profileColumns + `) SELECT ` + profileColumns + ` FROM legacy_profiles;
-INSERT INTO archives (` + archiveColumns + `) SELECT ` + archiveColumns + ` FROM legacy_archives;
+` + createMongoDBProfiles + createMongoDBArchiveJournal + `
+INSERT INTO profiles (` + legacyProfileColumns + `) SELECT ` + legacyProfileColumns + ` FROM legacy_profiles;
+INSERT INTO archives (` + legacyArchiveColumns + `) SELECT ` + legacyArchiveColumns + ` FROM legacy_archives;
 DROP TABLE legacy_archives;
 DROP TABLE legacy_profiles;
-` + archiveIndexes + archiveIdentityTrigger
+` + archiveIndexes + mongoDBArchiveIdentityTrigger
 
 type Store struct {
 	db *sql.DB
@@ -146,7 +156,7 @@ func (s *Store) initialize(ctx context.Context) error {
 	}
 	switch version {
 	case 0:
-		if _, err := tx.ExecContext(ctx, createProfilesWithCA+createArchiveJournal+archiveIndexes+archiveIdentityTrigger); err != nil {
+		if _, err := tx.ExecContext(ctx, createMongoDBProfiles+createMongoDBArchiveJournal+archiveIndexes+mongoDBArchiveIdentityTrigger); err != nil {
 			return fmt.Errorf("create profile catalog: %w", err)
 		}
 	case 1:
@@ -154,7 +164,7 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE profiles DROP COLUMN role"); err != nil {
 			return fmt.Errorf("remove legacy profile role: %w", err)
 		}
-	case 2, 3, 4, 5, profileSchemaVersion:
+	case 2, 3, 4, 5, 6, profileSchemaVersion:
 	default:
 		return errors.New("unsupported catalog version")
 	}
@@ -174,8 +184,8 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 	}
 	if version > 0 && version < profileSchemaVersion {
-		if _, err := tx.ExecContext(ctx, migrateMariaDBCatalog); err != nil {
-			return fmt.Errorf("migrate MariaDB catalog: %w", err)
+		if _, err := tx.ExecContext(ctx, migrateMongoDBCatalog); err != nil {
+			return fmt.Errorf("migrate MongoDB catalog: %w", err)
 		}
 	}
 	if version < profileSchemaVersion {
@@ -201,7 +211,8 @@ func scanProfile(row profileRow) (Profile, error) {
 	var p Profile
 	endpoint := &p.Details.Endpoint
 	err := row.Scan(&p.ID, &p.Revision, &p.Engine, &p.Vendor, &p.Details.Name,
-		&endpoint.Host, &endpoint.Port, &endpoint.Database, &endpoint.Username, &endpoint.TLSMode, &endpoint.CAPEM, &p.CreatedAt, &p.UpdatedAt)
+		&endpoint.Host, &endpoint.Port, &endpoint.Database, &endpoint.Username, &endpoint.TLSMode, &endpoint.CAPEM,
+		&p.CreatedAt, &p.UpdatedAt, &endpoint.AuthDatabase)
 	return p, err
 }
 
@@ -235,9 +246,9 @@ func (s *Store) save(ctx context.Context, input SaveInput) (Profile, error) {
 			return Profile{}, fmt.Errorf("allocate profile ID: %w", err)
 		}
 		row := s.db.QueryRowContext(ctx, `INSERT INTO profiles
-			(id, revision, engine, vendor, name, host, port, database_name, username, tls_mode, ca_pem)
-			VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+profileColumns,
-			id.String(), input.Engine, input.Vendor, d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, e.CAPEM)
+			(id, revision, engine, vendor, name, host, port, database_name, username, tls_mode, ca_pem, auth_database)
+			VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+profileColumns,
+			id.String(), input.Engine, input.Vendor, d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, e.CAPEM, e.AuthDatabase)
 		return scanProfile(row)
 	}
 	s.mu.Lock()
@@ -246,10 +257,11 @@ func (s *Store) save(ctx context.Context, input SaveInput) (Profile, error) {
 		return Profile{}, errPinnedProfile
 	}
 	row := s.db.QueryRowContext(ctx, `UPDATE profiles
-		SET name=?, host=?, port=?, database_name=?, username=?, tls_mode=?, ca_pem=?,
+		SET name=?, host=?, port=?, database_name=?, username=?, tls_mode=?, ca_pem=?, auth_database=?,
 		revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 		WHERE id=? AND revision=? AND engine=? AND vendor=? RETURNING `+profileColumns,
-		d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, e.CAPEM, input.ID, input.Revision, input.Engine, input.Vendor)
+		d.Name, e.Host, e.Port, e.Database, e.Username, e.TLSMode, e.CAPEM, e.AuthDatabase,
+		input.ID, input.Revision, input.Engine, input.Vendor)
 	p, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Profile{}, errStaleProfile

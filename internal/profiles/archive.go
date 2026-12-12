@@ -6,10 +6,10 @@ import (
 	"errors"
 )
 
-const archiveColumns = `id, profile_id, profile_revision, basename, partial_name, partial_key, created_at_utc, state,
+const legacyArchiveColumns = `id, profile_id, profile_revision, basename, partial_name, partial_key, created_at_utc, state,
 	size_bytes, sha256, failure_code, engine, vendor, cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names`
 
-const createArchiveJournal = `
+const archiveTableFields = `
 CREATE TABLE archives (
 	id TEXT PRIMARY KEY NOT NULL,
 	profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE RESTRICT,
@@ -27,8 +27,9 @@ CREATE TABLE archives (
 	cluster_fingerprint TEXT,
 	database_oid INTEGER,
 	server_fingerprint TEXT,
-	lower_case_table_names INTEGER,
-	CHECK (
+	lower_case_table_names INTEGER,`
+
+const sqlArchiveIdentity = `
 		(engine = 'postgresql' AND vendor = 'postgresql' AND
 			cluster_fingerprint IS NOT NULL AND length(cluster_fingerprint) = 64 AND
 			database_oid IS NOT NULL AND database_oid BETWEEN 1 AND 4294967295 AND
@@ -39,8 +40,9 @@ CREATE TABLE archives (
 			server_fingerprint IS NOT NULL AND length(server_fingerprint) = 64 AND
 			length(CAST(server_fingerprint AS BLOB)) = 64 AND
 			server_fingerprint NOT GLOB '*[^0-9a-f]*' AND server_fingerprint != printf('%064d', 0) AND
-			lower_case_table_names IS NOT NULL AND lower_case_table_names BETWEEN 0 AND 2)
-	),
+			lower_case_table_names IS NOT NULL AND lower_case_table_names BETWEEN 0 AND 2)`
+
+const archiveStateConstraints = `
 	UNIQUE (profile_id, basename),
 	UNIQUE (profile_id, partial_name),
 	CHECK (state NOT IN ('staged', 'ready') OR (size_bytes > 0 AND length(sha256) = 64)),
@@ -49,6 +51,26 @@ CREATE TABLE archives (
 ) STRICT;
 `
 
+const createArchiveJournal = archiveTableFields + `
+	CHECK (` + sqlArchiveIdentity + `
+	),` + archiveStateConstraints
+
+const createMongoDBArchiveJournal = archiveTableFields + `
+	source_database TEXT,
+	CHECK ((engine='mongodb') = (source_database IS NOT NULL)),
+	CHECK (` + sqlArchiveIdentity + `
+		OR
+		(engine='mongodb' AND vendor='mongodb' AND
+			cluster_fingerprint IS NULL AND database_oid IS NULL AND lower_case_table_names IS NULL AND
+			server_fingerprint IS NOT NULL AND length(server_fingerprint) = 64 AND
+			length(CAST(server_fingerprint AS BLOB)) = 64 AND
+			server_fingerprint NOT GLOB '*[^0-9a-f]*' AND server_fingerprint != printf('%064d', 0) AND
+			source_database IS NOT NULL AND length(source_database) BETWEEN 1 AND 63 AND
+			length(source_database)=length(CAST(source_database AS BLOB)) AND
+			substr(source_database,1,1) GLOB '[A-Za-z0-9_]' AND source_database NOT GLOB '*[^A-Za-z0-9_-]*' AND
+			lower(source_database) NOT IN ('admin', 'local', 'config', 'dbclutch_meta'))
+	),` + archiveStateConstraints
+
 const archiveIndexes = `
 CREATE INDEX archives_profile_ready ON archives(profile_id, created_at_utc DESC, id) WHERE state = 'ready';
 CREATE INDEX archives_recovery ON archives(id)
@@ -56,13 +78,18 @@ CREATE INDEX archives_recovery ON archives(id)
 `
 
 // Keep the archive's origin tied to the backup-time profile even when that profile is edited.
-const archiveIdentityTrigger = `
+const archiveIdentityFields = `
 CREATE TRIGGER archives_identity_immutable BEFORE UPDATE OF profile_id, profile_revision, engine, vendor,
-	cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names ON archives
+	cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names`
+
+const abortArchiveIdentityUpdate = ` ON archives
 BEGIN
 	SELECT RAISE(ABORT, 'archive identity is immutable');
 END;
 `
+
+const archiveIdentityTrigger = archiveIdentityFields + abortArchiveIdentityUpdate
+const mongoDBArchiveIdentityTrigger = archiveIdentityFields + `, source_database` + abortArchiveIdentityUpdate
 
 const migrateArchiveJournal = `ALTER TABLE archives RENAME TO legacy_archives;` + createArchiveJournal + `
 INSERT INTO archives (id, profile_id, profile_revision, basename, partial_name, partial_key, created_at_utc, state,
@@ -99,6 +126,7 @@ type ArchiveIdentity struct {
 	DatabaseOID         uint32
 	ServerFingerprint   string
 	LowerCaseTableNames int
+	SourceDatabase      string
 }
 
 type ArchiveRecovery struct {
@@ -140,11 +168,11 @@ func (s *Store) ReadyArchive(ctx context.Context, id string) (RestoreArchive, er
 	var entry RestoreArchive
 	err := s.db.QueryRowContext(ctx, `SELECT id, profile_id, basename, created_at_utc, size_bytes,
 		sha256, engine, vendor, coalesce(cluster_fingerprint,''), coalesce(database_oid,0),
-		coalesce(server_fingerprint,''), coalesce(lower_case_table_names,0)
+		coalesce(server_fingerprint,''), coalesce(lower_case_table_names,0), coalesce(source_database,'')
 		FROM archives WHERE id=? AND state='ready'`, id).
 		Scan(&entry.ID, &entry.ProfileID, &entry.Basename, &entry.CreatedAtUTC, &entry.SizeBytes,
 			&entry.SHA256, &entry.Engine, &entry.Vendor, &entry.ClusterFingerprint, &entry.DatabaseOID,
-			&entry.ServerFingerprint, &entry.LowerCaseTableNames)
+			&entry.ServerFingerprint, &entry.LowerCaseTableNames, &entry.SourceDatabase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RestoreArchive{}, ErrArchiveNotReady
 	}
@@ -165,12 +193,12 @@ func (s *Store) BackupProfile(ctx context.Context, id string, revision int) (Pro
 func (s *Store) ReserveArchive(ctx context.Context, entry ArchiveReservation) error {
 	result, err := s.db.ExecContext(ctx, `INSERT INTO archives
 		(id, profile_id, profile_revision, basename, partial_name, created_at_utc, engine, vendor,
-		cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names)
+		cluster_fingerprint, database_oid, server_fingerprint, lower_case_table_names, source_database)
 		SELECT ?, id, revision, ?, ?, ?, engine, vendor, nullif(?,''), nullif(?,0), nullif(?,''),
-			CASE WHEN engine='postgresql' AND ?=0 THEN NULL ELSE ? END
+			CASE WHEN engine IN ('postgresql','mongodb') AND ?=0 THEN NULL ELSE ? END, nullif(?,'')
 		FROM profiles WHERE id=? AND revision=? AND engine=? AND vendor=?`,
 		entry.ID, entry.Basename, entry.PartialName, entry.CreatedAtUTC, entry.ClusterFingerprint,
-		entry.DatabaseOID, entry.ServerFingerprint, entry.LowerCaseTableNames, entry.LowerCaseTableNames,
+		entry.DatabaseOID, entry.ServerFingerprint, entry.LowerCaseTableNames, entry.LowerCaseTableNames, entry.SourceDatabase,
 		entry.ProfileID, entry.ProfileRevision, entry.Engine, entry.Vendor)
 	return changedRow(result, err, ErrProfileChanged)
 }

@@ -14,10 +14,12 @@ const (
 	credentialDir = ".postgres-credentials"
 	jobPrefix     = "pgdump-"
 	mysqlPrefix   = "mysql-"
+	mongoPrefix   = "mongodb-"
 	jobMarker     = ".dbclutch-owner"
 	passfileName  = "passfile"
 	rootsName     = "roots.pem"
 	optionsName   = "client.cnf"
+	mongoConfig   = "config.yaml"
 	emptyName     = "empty"
 )
 
@@ -96,7 +98,7 @@ func (store *CredentialStore) recoverJobs(list *os.File) error {
 	for {
 		names, err := list.Readdirnames(32)
 		for _, name := range names {
-			if !validCredentialJob(name, jobPrefix) && !validCredentialJob(name, mysqlPrefix) {
+			if !validCredentialJob(name, jobPrefix) && !validCredentialJob(name, mysqlPrefix) && !validCredentialJob(name, mongoPrefix) {
 				continue
 			}
 			dir, expected, err := openCredentialDir(store.root, name)
@@ -124,8 +126,11 @@ func validCredentialJob(name, prefix string) bool {
 }
 
 func markerContents(name string) string {
-	if strings.HasPrefix(name, mysqlPrefix) {
+	switch {
+	case strings.HasPrefix(name, mysqlPrefix):
 		return "dbclutch mysql credentials v1\n" + name + "\n"
+	case strings.HasPrefix(name, mongoPrefix):
+		return "dbclutch mongodb credentials v1\n" + name + "\n"
 	}
 	return "dbclutch pgdump credentials v1\n" + name + "\n"
 }
@@ -152,6 +157,23 @@ func (store *CredentialStore) WithMySQLJob(options string, roots []byte, run fun
 	})
 }
 
+// MongoDBCredentialPaths are confined to the marked owner-only staging directory.
+type MongoDBCredentialPaths struct {
+	Config, Leaf, Empty string
+}
+
+// WithMongoDBJob stages a tool config and a single verified TLS leaf.
+func (store *CredentialStore) WithMongoDBJob(config string, leaf []byte, run func(MongoDBCredentialPaths) error) error {
+	if store == nil || len(leaf) == 0 || run == nil {
+		return ErrCredentials
+	}
+	return store.withNativeJob(mongoPrefix, mongoConfig, config, leaf, func(dir string) error {
+		return run(MongoDBCredentialPaths{
+			Config: filepath.Join(dir, mongoConfig), Leaf: filepath.Join(dir, rootsName), Empty: filepath.Join(dir, emptyName),
+		})
+	})
+}
+
 func (store *CredentialStore) withNativeJob(prefix, secretName, secret string, roots []byte, run func(string) error) (result error) {
 	dir, cleanup, err := store.createJob(prefix)
 	if err != nil {
@@ -162,7 +184,7 @@ func (store *CredentialStore) withNativeJob(prefix, secretName, secret string, r
 			result = errors.Join(result, ErrCredentials)
 		}
 	}()
-	if prefix == mysqlPrefix {
+	if prefix != jobPrefix {
 		if err := dir.Mkdir(emptyName, 0o700); err != nil {
 			return ErrCredentials
 		}
@@ -204,7 +226,7 @@ func (store *CredentialStore) createJob(prefix string) (*os.Root, func() error, 
 	if err := writeCredential(dir, jobMarker, []byte(markerContents(name))); err != nil {
 		return nil, nil, errors.Join(err, dir.Close())
 	}
-	return dir, func() error { return store.cleanJob(name, dir, expected, prefix == mysqlPrefix) }, nil
+	return dir, func() error { return store.cleanJob(name, dir, expected, prefix != jobPrefix) }, nil
 }
 
 func (store *CredentialStore) cleanJob(name string, dir *os.Root, expected os.FileInfo, strict bool) error {
@@ -234,8 +256,11 @@ func cleanCredentialFiles(name string, dir *os.Root) (bool, error) {
 
 	// Leave the marker until secrets are gone so recovery can retry after another exit.
 	secretName := passfileName
-	if strings.HasPrefix(name, mysqlPrefix) {
+	switch {
+	case strings.HasPrefix(name, mysqlPrefix):
 		secretName = optionsName
+	case strings.HasPrefix(name, mongoPrefix):
+		secretName = mongoConfig
 	}
 	for _, filename := range []string{secretName, rootsName} {
 		file, expected, err := openCredentialFile(dir, filename)
@@ -248,7 +273,7 @@ func cleanCredentialFiles(name string, dir *os.Root) (bool, error) {
 			}
 		}
 	}
-	if secretName == optionsName {
+	if secretName != passfileName {
 		empty, info, err := openCredentialDir(dir, emptyName)
 		if err != nil {
 			return false, err
