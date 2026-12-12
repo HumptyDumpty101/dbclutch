@@ -164,10 +164,12 @@ jobs:
             foreach ($name in $required.Keys) {
               if ($name -notin $binaries.Name) { throw "Missing test binary $name" }
             }
+            # Pass dotted Go flags as strings so PowerShell keeps each flag intact.
+            $testArguments = @('-test.v', '-test.count=1', '-test.timeout=2m')
             $failures = [Collections.Generic.List[string]]::new()
             foreach ($binary in $binaries) {
               $PSNativeCommandUseErrorActionPreference = $false
-              $output = & $binary.FullName -test.v -test.count=1 -test.timeout=2m 2>&1
+              $output = & $binary.FullName @testArguments 2>&1
               $status = $LASTEXITCODE
               $PSNativeCommandUseErrorActionPreference = $true
               $output | ForEach-Object { Write-Host $_ }
