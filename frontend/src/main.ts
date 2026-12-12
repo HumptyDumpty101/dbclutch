@@ -4,6 +4,7 @@ import {
   SaveProfile,
   TestConnection,
   TestMariaDBConnection,
+  TestMongoDBConnection,
   TestMySQLConnection,
 } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/service";
 import { ConnectionStatus, Engine, TLSMode, Vendor } from "../bindings/github.com/HumptyDumpty101/dbclutch/internal/profiles/models";
@@ -29,6 +30,7 @@ const notice = element("operation-status", HTMLDivElement);
 const validationErrors = element("validation-errors", HTMLUListElement);
 const tlsDescription = element("tls-description", HTMLParagraphElement);
 const caField = element("mysql-ca-field", HTMLLabelElement);
+const authField = element("mongodb-auth-field", HTMLLabelElement);
 
 const controls = {
   engine: element("engine", HTMLSelectElement),
@@ -37,6 +39,7 @@ const controls = {
   port: element("port", HTMLInputElement),
   database: element("database", HTMLInputElement),
   username: element("username", HTMLInputElement),
+  authDatabase: element("authDatabase", HTMLInputElement),
   tlsMode: element("tlsMode", HTMLSelectElement),
   caPem: element("caPem", HTMLTextAreaElement),
   password: element("password", HTMLInputElement),
@@ -47,6 +50,7 @@ const engineSettings = {
   [Engine.EnginePostgreSQL]: { vendor: Vendor.VendorPostgreSQL, test: TestConnection, defaultPort: 5432, databaseLength: 63, usernameLength: 63 },
   [Engine.EngineMySQL]: { vendor: Vendor.VendorOracle, test: TestMySQLConnection, defaultPort: 3306, databaseLength: 64, usernameLength: 32 },
   [Engine.EngineMariaDB]: { vendor: Vendor.VendorMariaDB, test: TestMariaDBConnection, defaultPort: 3306, databaseLength: 64, usernameLength: 32 },
+  [Engine.EngineMongoDB]: { vendor: Vendor.VendorMongoDB, test: TestMongoDBConnection, defaultPort: 27017, databaseLength: 63, usernameLength: 63 },
 } as const;
 const defaultEndpoint = {
   host: "",
@@ -84,6 +88,15 @@ const mariaDBConnectionMessages: Readonly<Partial<Record<ConnectionStatus, strin
   [ConnectionStatus.ConnectionDatabase]: "MariaDB could not find the requested database.",
   [ConnectionStatus.ConnectionVersion]: "This connection requires a MariaDB 11.4 LTS server.",
   [ConnectionStatus.ConnectionUnavailable]: "Could not connect to MariaDB. Check the server and connection settings.",
+};
+
+const mongoDBConnectionMessages: Readonly<Partial<Record<ConnectionStatus, string>>> = {
+  [ConnectionStatus.ConnectionAuth]: "MongoDB rejected authentication. Check the username, password, and authentication database.",
+  [ConnectionStatus.ConnectionTLS]: "TLS verification failed. Check the hostname, public CA, and standalone server certificate.",
+  [ConnectionStatus.ConnectionDatabase]: "MongoDB could not verify the requested database. Check the database name and account grants.",
+  [ConnectionStatus.ConnectionVersion]: "This connection requires a standalone MongoDB 8.0 server with stable FCV 8.0.",
+  [ConnectionStatus.ConnectionIdentity]: "Could not verify the MongoDB instance identity. Ask your database administrator to check the instance marker and the account’s read grant.",
+  [ConnectionStatus.ConnectionUnavailable]: "Could not connect to MongoDB. Check the server and connection settings.",
 };
 
 let savedProfiles: readonly Profile[] = [];
@@ -156,25 +169,29 @@ function renderProfiles(): void {
 }
 
 function syncEngineControls(engine: keyof typeof engineSettings): void {
-  const mysql = isMySQLFamily(engine);
+  const mongodb = engine === Engine.EngineMongoDB;
+  const needsCA = mongodb || isMySQLFamily(engine);
   const settings = engineSettings[engine];
   const name = vendorNames[settings.vendor];
   engineLabel.textContent = controls.engine.selectedOptions.item(0)?.textContent ?? name;
-  controls.database.placeholder = mysql ? "e.g. reporting" : "postgres";
+  controls.database.placeholder = needsCA ? "e.g. reporting" : "postgres";
   controls.database.maxLength = settings.databaseLength;
   controls.username.maxLength = settings.usernameLength;
   const localOnly = controls.tlsMode.querySelector(`option[value="${TLSMode.TLSLocalOnly}"]`);
   if (localOnly instanceof HTMLOptionElement) {
-    localOnly.disabled = mysql;
-    localOnly.hidden = mysql;
+    localOnly.disabled = needsCA;
+    localOnly.hidden = needsCA;
   }
-  if (mysql) controls.tlsMode.value = TLSMode.TLSVerifyFull;
-  tlsDescription.textContent = mysql
+  if (needsCA) controls.tlsMode.value = TLSMode.TLSVerifyFull;
+  tlsDescription.textContent = needsCA
     ? `${name} requires verification of the server certificate and hostname.`
     : "Uses system-trusted certificates. Unencrypted mode requires a loopback IP.";
-  caField.hidden = !mysql;
-  controls.caPem.disabled = !mysql;
-  controls.caPem.required = mysql;
+  caField.hidden = !needsCA;
+  controls.caPem.disabled = !needsCA;
+  controls.caPem.required = needsCA;
+  authField.hidden = !mongodb;
+  controls.authDatabase.disabled = !mongodb;
+  controls.authDatabase.required = mongodb;
 }
 
 function openProfile(profile?: Profile): void {
@@ -191,6 +208,7 @@ function openProfile(profile?: Profile): void {
   controls.port.value = String(endpoint.port);
   controls.database.value = endpoint.database;
   controls.username.value = endpoint.username;
+  controls.authDatabase.value = profile?.details.endpoint.authDatabase ?? "";
   controls.tlsMode.value = endpoint.tlsMode;
   controls.caPem.value = profile?.details.endpoint.caPem ?? "";
   syncEngineControls(engine);
@@ -202,14 +220,16 @@ function openProfile(profile?: Profile): void {
 }
 
 function readEndpoint(engine: Engine): Endpoint {
-  const mysql = isMySQLFamily(engine);
+  const mongodb = engine === Engine.EngineMongoDB;
+  const needsCA = mongodb || isMySQLFamily(engine);
   return {
     host: controls.host.value,
     port: Number.isInteger(controls.port.valueAsNumber) ? controls.port.valueAsNumber : 0,
     database: controls.database.value,
     username: controls.username.value,
-    tlsMode: mysql ? TLSMode.TLSVerifyFull : tlsSchema.parse(controls.tlsMode.value),
-    ...(mysql ? { caPem: controls.caPem.value } : {}),
+    tlsMode: needsCA ? TLSMode.TLSVerifyFull : tlsSchema.parse(controls.tlsMode.value),
+    ...(needsCA ? { caPem: controls.caPem.value } : {}),
+    ...(mongodb ? { authDatabase: controls.authDatabase.value } : {}),
   };
 }
 
@@ -290,7 +310,8 @@ async function testConnection(): Promise<void> {
       setNotice(`Connected to ${vendorNames[vendor]} ${version}.`, "success");
       testButton.focus();
     } else {
-      const messages = engine === Engine.EngineMariaDB ? mariaDBConnectionMessages :
+      const messages = engine === Engine.EngineMongoDB ? mongoDBConnectionMessages :
+        engine === Engine.EngineMariaDB ? mariaDBConnectionMessages :
         engine === Engine.EngineMySQL ? mysqlConnectionMessages : connectionMessages;
       const message = messages[result.status] ?? connectionMessages[result.status];
       setNotice(message, "error");

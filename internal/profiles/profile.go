@@ -12,17 +12,20 @@ const (
 	VendorOracle     Vendor  = "oracle"
 	EngineMariaDB    Engine  = "mariadb"
 	VendorMariaDB    Vendor  = "mariadb"
+	EngineMongoDB    Engine  = "mongodb"
+	VendorMongoDB    Vendor  = "mongodb"
 	TLSVerifyFull    TLSMode = "verify-full"
 	TLSLocalOnly     TLSMode = "local-only"
 )
 
 type Endpoint struct {
-	Host     string  `json:"host"`
-	Port     int     `json:"port"`
-	Database string  `json:"database"`
-	Username string  `json:"username"`
-	TLSMode  TLSMode `json:"tlsMode"`
-	CAPEM    string  `json:"caPem,omitempty"`
+	Host         string  `json:"host"`
+	Port         int     `json:"port"`
+	Database     string  `json:"database"`
+	Username     string  `json:"username"`
+	TLSMode      TLSMode `json:"tlsMode"`
+	CAPEM        string  `json:"caPem,omitempty"`
+	AuthDatabase string  `json:"authDatabase,omitempty"`
 }
 
 type Details struct {

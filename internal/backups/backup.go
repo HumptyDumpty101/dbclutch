@@ -29,6 +29,9 @@ func (s *Service) backup(ctx context.Context, op *runningOperation, input Backup
 	if source.Engine != string(identity.Engine) || source.Vendor != string(identity.Vendor) {
 		return "", archive.ErrInvalid
 	}
+	if profile.Engine == profiles.EngineMongoDB && source.Database != identity.SourceDatabase {
+		return "", archive.ErrInvalid
+	}
 	if err := s.phase(ctx, op, PhaseWriting); err != nil {
 		return "", err
 	}
@@ -93,6 +96,17 @@ func (s *Service) prepareSource(ctx context.Context, profile profiles.Profile, i
 		}
 		origin := prepared.Identity()
 		identity.ServerFingerprint, identity.LowerCaseTableNames = origin.ServerFingerprint, origin.LowerCaseTableNames
+		return prepared, identity, nil
+	case profile.Engine == profiles.EngineMongoDB && profile.Vendor == profiles.VendorMongoDB:
+		if !input.QuiescenceConfirmed {
+			return nil, identity, statusError(StatusQuiescenceRequired)
+		}
+		prepared, err := s.prepareMongoDB(ctx, s.bundleRoot, profile.Details.Endpoint, input.Password)
+		if err != nil {
+			return nil, identity, err
+		}
+		origin := prepared.Identity()
+		identity.ServerFingerprint, identity.SourceDatabase = origin.ServerFingerprint, origin.Database
 		return prepared, identity, nil
 	default:
 		return nil, identity, tooling.ErrUnsupported

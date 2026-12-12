@@ -22,6 +22,8 @@ const panel = element("backup-panel", HTMLElement);
 const form = element("backup-form", HTMLFormElement);
 const mysqlOptions = element("backup-mysql-options", HTMLDivElement);
 const ddlPause = element("backup-ddl-pause", HTMLInputElement);
+const mongoOptions = element("backup-mongodb-options", HTMLLabelElement);
+const quiescence = element("backup-quiescence", HTMLInputElement);
 const password = element("backup-password", HTMLInputElement);
 const startButton = element("start-backup", HTMLButtonElement);
 const editorNotice = element("backup-editor-notice", HTMLParagraphElement);
@@ -63,6 +65,7 @@ const statusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.StatusOK]: "Could not read the backup status. Check backup history.",
   [Status.StatusInvalid]: "Enter a valid password for the saved database.",
   [Status.StatusDDLPauseRequired]: "Confirm that schema changes are paused before starting the backup.",
+  [Status.StatusQuiescenceRequired]: "Confirm that writes and schema changes are paused before starting the backup.",
   [Status.StatusNotFound]: "This backup operation is no longer available. Check backup history.",
   [Status.StatusBusy]: "A backup or restore is already running.",
   [Status.StatusProfileChanged]: "The saved database changed. Reopen dbclutch and try again.",
@@ -108,6 +111,18 @@ const mariaDBStatusMessages: Readonly<Partial<Record<Status, string>>> = {
   [Status.StatusDump]: "The MariaDB dump failed.",
 };
 
+const mongoDBStatusMessages: Readonly<Partial<Record<Status, string>>> = {
+  [Status.StatusUnsupported]: "Backup requires standalone MongoDB 8.0 with stable FCV 8.0 and a supported desktop platform.",
+  [Status.StatusTools]: "The bundled MongoDB backup tools could not be verified.",
+  [Status.StatusAuthentication]: "MongoDB rejected authentication. Check the saved username, password, and authentication database.",
+  [Status.StatusTLS]: "TLS verification failed. Check the hostname, public CA, and standalone server certificate.",
+  [Status.StatusConnection]: "Could not connect to MongoDB. Check the saved connection settings.",
+  [Status.StatusVisibility]: "Ask your database administrator to check the scoped MongoDB grants for backup and catalog access.",
+  [Status.StatusScope]: "MongoDB backup supports ordinary collections with supported indexes and validators. Check the source catalog.",
+  [Status.StatusSource]: "Could not verify the MongoDB source identity. Check the administrator-provisioned instance marker.",
+  [Status.StatusDump]: "The MongoDB dump failed.",
+};
+
 let selected: Profile | undefined;
 let savedProfiles: readonly Profile[] = [];
 let view = 0;
@@ -123,7 +138,8 @@ function showNotice(message = "", kind = ""): void {
 }
 
 function backupStatusMessage(status: Status, source: Profile): string | undefined {
-  const messages = source.engine === Engine.EngineMariaDB ? mariaDBStatusMessages :
+  const messages = source.engine === Engine.EngineMongoDB ? mongoDBStatusMessages :
+    source.engine === Engine.EngineMariaDB ? mariaDBStatusMessages :
     source.engine === Engine.EngineMySQL ? mysqlStatusMessages : statusMessages;
   return messages[status] ?? statusMessages[status];
 }
@@ -131,10 +147,13 @@ function backupStatusMessage(status: Status, source: Profile): string | undefine
 function syncControls(): void {
   const blocked = !selected || edited || editorBusy || job.state !== "idle";
   const mysql = Boolean(selected && isMySQLFamily(selected.engine));
+  const mongodb = selected?.engine === Engine.EngineMongoDB;
   mysqlOptions.hidden = !mysql;
   ddlPause.disabled = blocked || !mysql;
+  mongoOptions.hidden = !mongodb;
+  quiescence.disabled = blocked || !mongodb;
   password.disabled = blocked;
-  startButton.disabled = blocked || (mysql && !ddlPause.checked);
+  startButton.disabled = blocked || (mysql && !ddlPause.checked) || (mongodb && !quiescence.checked);
   const editorMessage = edited ? "Save connection changes before starting a backup." : "";
   if (editorNotice.textContent !== editorMessage) editorNotice.textContent = editorMessage;
 
@@ -207,6 +226,7 @@ export function setBackupProfile(profile: Profile | undefined, profiles: readonl
   historyRequest++;
   edited = false;
   ddlPause.checked = false;
+  quiescence.checked = false;
   password.value = "";
   password.removeAttribute("aria-invalid");
   showNotice();
@@ -229,6 +249,7 @@ export function markBackupEditorEdited(): void {
   if (!selected || edited) return;
   edited = true;
   ddlPause.checked = false;
+  quiescence.checked = false;
   view++;
   password.value = "";
   password.removeAttribute("aria-invalid");
@@ -303,6 +324,7 @@ function dispatchBackup(profile: Profile) {
     revision: profile.revision,
     password: password.value,
     ddlPauseConfirmed: isMySQLFamily(profile.engine) && ddlPause.checked,
+    quiescenceConfirmed: profile.engine === Engine.EngineMongoDB && quiescence.checked,
   });
   password.value = "";
   return input.success ? StartBackup(input.data) : undefined;
@@ -322,6 +344,7 @@ async function startBackup(): Promise<void> {
       return;
     }
     ddlPause.checked = false;
+    quiescence.checked = false;
     job = { state: "starting", source };
     setProgress("Starting backup…");
     setMonitorNotice();
@@ -371,10 +394,10 @@ password.addEventListener("input", () => {
   password.removeAttribute("aria-invalid");
   showNotice();
 });
-ddlPause.addEventListener("input", () => {
+[ddlPause, quiescence].forEach((checkbox) => checkbox.addEventListener("input", () => {
   showNotice();
   syncControls();
-});
+}));
 cancelButton.addEventListener("click", () => { void cancelBackup(); });
 reloadButton.addEventListener("click", () => {
   if (selected) void loadHistory(selected);

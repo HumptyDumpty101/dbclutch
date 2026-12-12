@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/backups"
+	"github.com/HumptyDumpty101/dbclutch/internal/mongodb"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -58,7 +59,7 @@ func run() error {
 	app := application.New(application.Options{
 		Name: "dbclutch",
 		Services: []application.Service{
-			application.NewService(profiles.NewService(store)),
+			application.NewService(profiles.NewService(store, mongodb.TestConnection)),
 			application.NewService(backupManager.Service()),
 		},
 		Assets: application.AssetOptions{Handler: application.BundledAssetFileServer(frontendAssets)},

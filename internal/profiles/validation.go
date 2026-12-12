@@ -37,6 +37,8 @@ func validateSave(input *SaveInput) []FieldError {
 		issues, _ = validateMySQLEndpoint(&input.Details.Endpoint) // Saving needs only the canonical PEM.
 	case input.Engine == EngineMariaDB && input.Vendor == VendorMariaDB:
 		issues, _ = validateMariaDBEndpoint(&input.Details.Endpoint)
+	case input.Engine == EngineMongoDB && input.Vendor == VendorMongoDB:
+		issues, _ = ValidateMongoDBEndpoint(&input.Details.Endpoint)
 	default:
 		issues = append(issues, FieldError{"engine", "Choose a supported database engine."})
 	}
@@ -60,6 +62,9 @@ func validateSave(input *SaveInput) []FieldError {
 
 func validateEndpoint(endpoint *Endpoint) []FieldError {
 	issues := validateAddress(endpoint)
+	if endpoint.AuthDatabase != "" {
+		issues = append(issues, FieldError{"authDatabase", "Clear the MongoDB authentication database for a PostgreSQL connection."})
+	}
 	if !entityName.MatchString(endpoint.Database) {
 		issues = append(issues, FieldError{"database", "Use 1 to 63 letters, digits, underscores, periods or hyphens. Start with a letter, digit or underscore."})
 	}

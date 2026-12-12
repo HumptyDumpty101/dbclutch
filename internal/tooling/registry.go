@@ -40,6 +40,7 @@ type Server struct {
 func (server Server) Engine() Engine  { return server.engine }
 func (server Server) Vendor() Vendor  { return server.vendor }
 func (server Server) Version() string { return server.version }
+func (server Server) FCV() string     { return server.fcv }
 
 // PostgreSQLServer identifies the supported PostgreSQL family and exact upstream version.
 func PostgreSQLServer(number, banner string) (Server, error) {
@@ -121,7 +122,7 @@ var bundles = [...]bundle{{
 		name: "pg_restore", path: "bin/pg_restore", version: "17.12", bannerVersion: "17.12", size: 6385112,
 		digest: "45cdac7ac463f468e1ad80c5ba22273418b68c05f37fcecf5baaa3eeca9366af",
 	},
-}, oracleMySQLIntelBundle, mariaDBIntelBundle}
+}, oracleMySQLIntelBundle, mariaDBIntelBundle, mongoDBIntelBundle}
 
 func selectBundle(server Server, native platform) (bundle, error) {
 	var chosen bundle

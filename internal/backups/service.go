@@ -13,6 +13,7 @@ import (
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
 	"github.com/HumptyDumpty101/dbclutch/internal/mariadb"
+	"github.com/HumptyDumpty101/dbclutch/internal/mongodb"
 	"github.com/HumptyDumpty101/dbclutch/internal/mysql"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
@@ -30,29 +31,30 @@ const (
 type Status string
 
 const (
-	StatusOK               Status = "ok"
-	StatusInvalid          Status = "invalid"
-	StatusNotFound         Status = "not_found"
-	StatusBusy             Status = "busy"
-	StatusProfileChanged   Status = "profile_changed"
-	StatusUnsupported      Status = "unsupported"
-	StatusTools            Status = "tools_unavailable"
-	StatusAuthentication   Status = "authentication"
-	StatusTLS              Status = "tls"
-	StatusConnection       Status = "connection"
-	StatusVisibility       Status = "visibility"
-	StatusDDLPauseRequired Status = "ddl_pause_required"
-	StatusScope            Status = "scope"
-	StatusSource           Status = "source"
-	StatusDump             Status = "dump"
-	StatusStorage          Status = "storage"
-	StatusIntegrity        Status = "integrity"
-	StatusLimit            Status = "limit"
-	StatusCollision        Status = "collision"
-	StatusRecovery         Status = "recovery_required"
-	StatusInterrupted      Status = "interrupted"
-	StatusTimeout          Status = "timeout"
-	StatusCancelled        Status = "cancelled"
+	StatusOK                 Status = "ok"
+	StatusInvalid            Status = "invalid"
+	StatusNotFound           Status = "not_found"
+	StatusBusy               Status = "busy"
+	StatusProfileChanged     Status = "profile_changed"
+	StatusUnsupported        Status = "unsupported"
+	StatusTools              Status = "tools_unavailable"
+	StatusAuthentication     Status = "authentication"
+	StatusTLS                Status = "tls"
+	StatusConnection         Status = "connection"
+	StatusVisibility         Status = "visibility"
+	StatusDDLPauseRequired   Status = "ddl_pause_required"
+	StatusQuiescenceRequired Status = "quiescence_required"
+	StatusScope              Status = "scope"
+	StatusSource             Status = "source"
+	StatusDump               Status = "dump"
+	StatusStorage            Status = "storage"
+	StatusIntegrity          Status = "integrity"
+	StatusLimit              Status = "limit"
+	StatusCollision          Status = "collision"
+	StatusRecovery           Status = "recovery_required"
+	StatusInterrupted        Status = "interrupted"
+	StatusTimeout            Status = "timeout"
+	StatusCancelled          Status = "cancelled"
 )
 
 type Phase string
@@ -77,10 +79,11 @@ const (
 )
 
 type BackupInput struct {
-	ProfileID         string `json:"profileId"`
-	Revision          int    `json:"revision"`
-	Password          string `json:"password"`
-	DDLPauseConfirmed bool   `json:"ddlPauseConfirmed"`
+	ProfileID           string `json:"profileId"`
+	Revision            int    `json:"revision"`
+	Password            string `json:"password"`
+	DDLPauseConfirmed   bool   `json:"ddlPauseConfirmed"`
+	QuiescenceConfirmed bool   `json:"quiescenceConfirmed"`
 }
 
 type Operation struct {
@@ -131,9 +134,15 @@ type preparedMariaDBBackup interface {
 	Identity() mariadb.Identity
 }
 
+type preparedMongoDBBackup interface {
+	backupStream
+	Identity() mongodb.Identity
+}
+
 type prepareBackup func(context.Context, string, profiles.Endpoint, string) (preparedBackup, error)
 type prepareMySQLBackup func(context.Context, string, profiles.Endpoint, string) (preparedMySQLBackup, error)
 type prepareMariaDBBackup func(context.Context, string, profiles.Endpoint, string) (preparedMariaDBBackup, error)
+type prepareMongoDBBackup func(context.Context, string, profiles.Endpoint, string) (preparedMongoDBBackup, error)
 
 type Manager struct {
 	owner       *os.File
@@ -149,12 +158,15 @@ type Service struct {
 	prepare         prepareBackup
 	prepareMySQL    prepareMySQLBackup
 	prepareMariaDB  prepareMariaDBBackup
+	prepareMongoDB  prepareMongoDBBackup
 	inspectTarget   inspectRestoreTarget
 	inspectMySQL    inspectMySQLTarget
 	inspectMariaDB  inspectMariaDBTarget
+	inspectMongoDB  inspectMongoDBTarget
 	restoreNative   runNativeRestore
 	restoreMySQL    runMySQLRestore
 	restoreMariaDB  runMariaDBRestore
+	restoreMongoDB  runMongoDBRestore
 	confirmationTTL time.Duration
 	now             func() time.Time
 	newID           func() (uuid.UUID, error)
@@ -203,6 +215,7 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 		inspectTarget:   postgres.InspectRestoreTarget,
 		inspectMySQL:    mysql.InspectRestoreTarget,
 		inspectMariaDB:  mariadb.InspectRestoreTarget,
+		inspectMongoDB:  mongodb.InspectRestoreTarget,
 		restoreNative: func(ctx context.Context, root string, request postgres.RestoreRequest, password string,
 			target postgres.RestoreTarget, payload io.Reader) (postgres.RestoreOutcome, error) {
 			return postgres.Restore(ctx, root, credentials, request, password, target, payload)
@@ -215,6 +228,10 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 			target mariadb.RestoreTarget, payload io.Reader) (mariadb.RestoreOutcome, error) {
 			return mariadb.Restore(ctx, root, credentials, request, password, target, payload)
 		},
+		restoreMongoDB: func(ctx context.Context, root string, request mongodb.RestoreRequest, password string,
+			target mongodb.RestoreTarget, payload io.Reader) (mongodb.RestoreOutcome, error) {
+			return mongodb.Restore(ctx, root, credentials, request, password, target, payload)
+		},
 		prepare: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedBackup, error) {
 			return postgres.PrepareBackup(ctx, root, credentials, endpoint, password)
 		},
@@ -223,6 +240,9 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 		},
 		prepareMariaDB: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedMariaDBBackup, error) {
 			return mariadb.PrepareBackup(ctx, root, credentials, endpoint, password)
+		},
+		prepareMongoDB: func(ctx context.Context, root string, endpoint profiles.Endpoint, password string) (preparedMongoDBBackup, error) {
+			return mongodb.PrepareBackup(ctx, root, credentials, endpoint, password)
 		},
 	}
 	return &Manager{owner: owner, credentials: credentials, service: service}, nil
@@ -448,25 +468,25 @@ func classify(err error) Status {
 		return StatusTimeout
 	case errors.Is(err, profiles.ErrProfileChanged):
 		return StatusProfileChanged
-	case errors.Is(err, postgres.ErrInput), errors.Is(err, mysql.ErrInput), errors.Is(err, mariadb.ErrInput):
+	case errors.Is(err, postgres.ErrInput), errors.Is(err, mysql.ErrInput), errors.Is(err, mariadb.ErrInput), errors.Is(err, mongodb.ErrInput):
 		return StatusInvalid
 	case errors.Is(err, tooling.ErrUnsupported):
 		return StatusUnsupported
 	case errors.Is(err, tooling.ErrUnverified):
 		return StatusTools
-	case errors.Is(err, postgres.ErrAuthentication), errors.Is(err, mysql.ErrAuthentication), errors.Is(err, mariadb.ErrAuthentication):
+	case errors.Is(err, postgres.ErrAuthentication), errors.Is(err, mysql.ErrAuthentication), errors.Is(err, mariadb.ErrAuthentication), errors.Is(err, mongodb.ErrAuthentication):
 		return StatusAuthentication
-	case errors.Is(err, postgres.ErrTLS), errors.Is(err, mysql.ErrTLS), errors.Is(err, mariadb.ErrTLS):
+	case errors.Is(err, postgres.ErrTLS), errors.Is(err, mysql.ErrTLS), errors.Is(err, mariadb.ErrTLS), errors.Is(err, mongodb.ErrTLS):
 		return StatusTLS
-	case errors.Is(err, postgres.ErrConnection), errors.Is(err, mysql.ErrConnection), errors.Is(err, mariadb.ErrConnection):
+	case errors.Is(err, postgres.ErrConnection), errors.Is(err, mysql.ErrConnection), errors.Is(err, mariadb.ErrConnection), errors.Is(err, mongodb.ErrConnection):
 		return StatusConnection
-	case errors.Is(err, postgres.ErrVisibility), errors.Is(err, mysql.ErrVisibility), errors.Is(err, mariadb.ErrVisibility):
+	case errors.Is(err, postgres.ErrVisibility), errors.Is(err, mysql.ErrVisibility), errors.Is(err, mariadb.ErrVisibility), errors.Is(err, mongodb.ErrVisibility):
 		return StatusVisibility
-	case errors.Is(err, postgres.ErrScope), errors.Is(err, mysql.ErrScope), errors.Is(err, mariadb.ErrScope):
+	case errors.Is(err, postgres.ErrScope), errors.Is(err, mysql.ErrScope), errors.Is(err, mariadb.ErrScope), errors.Is(err, mongodb.ErrScope):
 		return StatusScope
-	case errors.Is(err, postgres.ErrIdentity), errors.Is(err, postgres.ErrSnapshot), errors.Is(err, mysql.ErrIdentity), errors.Is(err, mariadb.ErrIdentity):
+	case errors.Is(err, postgres.ErrIdentity), errors.Is(err, postgres.ErrSnapshot), errors.Is(err, mysql.ErrIdentity), errors.Is(err, mariadb.ErrIdentity), errors.Is(err, mongodb.ErrIdentity):
 		return StatusSource
-	case errors.Is(err, postgres.ErrDump), errors.Is(err, mysql.ErrDump), errors.Is(err, mariadb.ErrDump):
+	case errors.Is(err, postgres.ErrDump), errors.Is(err, mysql.ErrDump), errors.Is(err, mariadb.ErrDump), errors.Is(err, mongodb.ErrDump):
 		return StatusDump
 	case errors.Is(err, archive.ErrLimit):
 		return StatusLimit

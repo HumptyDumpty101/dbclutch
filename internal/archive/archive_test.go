@@ -99,6 +99,22 @@ func TestRoundTripMariaDBPackageVersion(t *testing.T) {
 	}
 }
 
+func TestRoundTripMongoDBFCV(t *testing.T) {
+	metadata := exampleMetadata()
+	metadata.Source = Source{Engine: "mongodb", Vendor: "mongodb", Database: "source_db", ServerVersion: "8.0.38", FCV: "8.0"}
+	metadata.Producer = Producer{BundleID: "mongodb-100.20.1-darwin-amd64-dev", FormatID: "mongo-archive",
+		DumpTool: "mongodump", DumpVersion: "100.20.1", RestoreVersion: "100.20.1"}
+	var file bytes.Buffer
+	want, err := Write(t.Context(), &file, metadata, exampleLimits(), copyProducer(strings.NewReader("native stream")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Verify(t.Context(), bytes.NewReader(file.Bytes()), int64(file.Len()), exampleLimits())
+	if err != nil || got != want || got.Source != metadata.Source || got.Producer != metadata.Producer {
+		t.Fatal("archive did not preserve MongoDB server, FCV, and exact tool versions")
+	}
+}
+
 func TestVerifiedPayloadReplay(t *testing.T) {
 	for _, native := range []string{"", strings.Repeat("PGDMP\x00\xff\n", 64<<10)} {
 		data, want := sampleArchive(t, []byte(native))

@@ -25,13 +25,21 @@ type repository interface {
 
 // Service is the Wails boundary for profile data and single-use connection tests.
 type Service struct {
-	store    repository
-	testSlot chan struct{}
+	store        repository
+	testSlot     chan struct{}
+	mongoDBProbe MongoDBProbe
 }
 
+// MongoDBProbe is provided by the MongoDB adapter, which also uses profile validation.
+type MongoDBProbe func(context.Context, Endpoint, string) ConnectionResult
+
 // NewService constructs the app's profile bindings.
-func NewService(store *Store) *Service {
-	return &Service{store: store, testSlot: make(chan struct{}, 1)}
+func NewService(store *Store, mongoDBProbe ...MongoDBProbe) *Service {
+	service := &Service{store: store, testSlot: make(chan struct{}, 1)}
+	if len(mongoDBProbe) != 0 {
+		service.mongoDBProbe = mongoDBProbe[0]
+	}
+	return service
 }
 
 // ListProfiles returns the current catalog in display order.
@@ -82,9 +90,15 @@ func (s *Service) TestMariaDBConnection(ctx context.Context, endpoint Endpoint, 
 	return s.testConnection(ctx, EngineMariaDB, endpoint, password)
 }
 
+// TestMongoDBConnection checks a verified MongoDB connection with the explicit authentication database.
+func (s *Service) TestMongoDBConnection(ctx context.Context, endpoint Endpoint, password string) ConnectionResult {
+	return s.testConnection(ctx, EngineMongoDB, endpoint, password)
+}
+
 func (s *Service) testConnection(ctx context.Context, engine Engine, endpoint Endpoint, password string) ConnectionResult {
 	var issues []FieldError
-	if engine == EngineMySQL || engine == EngineMariaDB {
+	switch engine {
+	case EngineMySQL, EngineMariaDB:
 		if engine == EngineMariaDB {
 			issues, _ = validateMariaDBEndpoint(&endpoint)
 		} else {
@@ -93,7 +107,12 @@ func (s *Service) testConnection(ctx context.Context, engine Engine, endpoint En
 		if !validMySQLPassword(password) {
 			issues = append(issues, FieldError{"password", "Enter a single-line password of up to 4096 UTF-8 bytes."})
 		}
-	} else {
+	case EngineMongoDB:
+		issues, _ = ValidateMongoDBEndpoint(&endpoint)
+		if !ValidMongoDBPassword(password) {
+			issues = append(issues, FieldError{"password", "Enter a single-line password of up to 4096 UTF-8 bytes."})
+		}
+	default:
 		issues = validateEndpoint(&endpoint)
 		if !validPassword(password) {
 			issues = append(issues, FieldError{"password", "Enter a password of up to 4096 UTF-8 bytes."})
@@ -117,6 +136,11 @@ func (s *Service) testConnection(ctx context.Context, engine Engine, endpoint En
 		return probeMySQL(ctx, endpoint, password)
 	case EngineMariaDB:
 		return probeMariaDB(ctx, endpoint, password)
+	case EngineMongoDB:
+		if s.mongoDBProbe == nil {
+			return ConnectionResult{Status: ConnectionUnavailable}
+		}
+		return s.mongoDBProbe(ctx, endpoint, password)
 	}
 	config, err := postgresConfig(endpoint, password)
 	if err != nil {

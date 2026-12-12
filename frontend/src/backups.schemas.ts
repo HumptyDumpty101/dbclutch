@@ -7,6 +7,7 @@ export const backupInputSchema = z.object({
   revision: z.int().min(1).max(2 ** 31 - 1),
   password: z.string().min(1).max(postgresPasswordLimit).refine((value) => !/[\x00\r\n]/.test(value)),
   ddlPauseConfirmed: z.boolean(),
+  quiescenceConfirmed: z.boolean(),
 });
 
 export const operationSchema = z.object({

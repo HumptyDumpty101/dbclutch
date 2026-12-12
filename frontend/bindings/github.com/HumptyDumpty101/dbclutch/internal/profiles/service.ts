@@ -43,6 +43,13 @@ export function TestMariaDBConnection(endpoint: $models.Endpoint, password: stri
 }
 
 /**
+ * TestMongoDBConnection checks a verified MongoDB connection with the explicit authentication database.
+ */
+export function TestMongoDBConnection(endpoint: $models.Endpoint, password: string): $CancellablePromise<$models.ConnectionResult> {
+    return $Call.ByID(2676164918, endpoint, password);
+}
+
+/**
  * TestMySQLConnection uses the password once to check a verified Oracle MySQL connection.
  */
 export function TestMySQLConnection(endpoint: $models.Endpoint, password: string): $CancellablePromise<$models.ConnectionResult> {

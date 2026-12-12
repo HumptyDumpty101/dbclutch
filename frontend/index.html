@@ -52,6 +52,10 @@
                 </label>
                 <p id="backup-ddl-hint" class="hint mt-1">Ordinary data writes can continue on InnoDB tables.</p>
               </div>
+              <label id="backup-mongodb-options" class="restore-attestation" hidden>
+                <input id="backup-quiescence" type="checkbox" disabled>
+                <span>I have paused writes and schema changes and will keep them paused until the backup finishes.</span>
+              </label>
               <div class="test-row">
                 <label>Backup password<input id="backup-password" type="password" required maxlength="4096" aria-describedby="backup-instructions"></label>
                 <button type="submit" id="start-backup" class="primary-button">Start backup</button>
@@ -70,6 +74,7 @@
                     <option value="postgresql">PostgreSQL 17</option>
                     <option value="mysql">Oracle MySQL 8.4 LTS</option>
                     <option value="mariadb">MariaDB 11.4 LTS</option>
+                    <option value="mongodb">MongoDB 8.0</option>
                   </select>
                 </label>
                 <p id="engine-description" class="hint" hidden>The engine is fixed for a saved database.</p>
@@ -82,6 +87,9 @@
                   <label>Database<input id="database" required maxlength="63" placeholder="postgres" spellcheck="false" autocapitalize="none"></label>
                   <label>Username<input id="username" required maxlength="63" spellcheck="false" autocapitalize="none"></label>
                 </div>
+                <label id="mongodb-auth-field" hidden>Authentication database
+                  <input id="authDatabase" maxlength="63" placeholder="e.g. admin" spellcheck="false" autocapitalize="none" disabled>
+                </label>
                 <label>TLS mode
                   <select id="tlsMode" aria-describedby="tls-description">
                     <option value="verify-full">Verify certificate and hostname</option>
@@ -160,11 +168,11 @@
           <p id="restore-mysql-risk" class="notice" hidden></p>
           <label class="restore-attestation">
             <input id="restore-trust-source" type="checkbox">
-            <span>I trust this source and the SQL in its archive.</span>
+            <span id="restore-trust-text">I trust this source and the SQL in its archive.</span>
           </label>
           <label class="restore-attestation">
             <input id="restore-exclusive-target" type="checkbox">
-            <span>I control this empty destination exclusively and will keep its direct endpoint stable and free of other writers and schema changes until the restore finishes.<span id="restore-mysql-account" hidden> I will keep the restore account and its grants unchanged.</span></span>
+            <span>I control this empty destination exclusively and will keep its direct endpoint stable and free of other writers and schema changes until the restore finishes.<span id="restore-mysql-account" hidden> I will keep the restore account and its grants unchanged.</span><span id="restore-mongodb-instance" hidden> I will keep its instance identity, TLS certificate, and server settings unchanged.</span></span>
           </label>
           <div class="restore-actions">
             <button id="change-restore-target" class="secondary-button" type="button">Change destination</button>
