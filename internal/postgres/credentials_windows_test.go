@@ -8,16 +8,26 @@ import (
 	"github.com/HumptyDumpty101/dbclutch/internal/privatefs"
 )
 
-func TestWindowsPrivateFSCredentialStore(t *testing.T) {
+func openTestCredentialRoot(t *testing.T) *os.Root {
+	t.Helper()
 	dir, err := privatefs.OpenDirectory(filepath.Join(t.TempDir(), "managed"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dir.Close()
+	t.Cleanup(func() {
+		if err := dir.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	root, err := dir.OpenRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return root
+}
+
+func TestWindowsPrivateFSCredentialStore(t *testing.T) {
+	root := openTestCredentialRoot(t)
 	defer root.Close()
 	store, err := OpenCredentialStore(root)
 	if err != nil {
@@ -77,7 +87,7 @@ func TestWindowsPrivateFSCredentialStore(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	entries, err := os.ReadDir(filepath.Join(dir.Name(), credentialDir))
+	entries, err := os.ReadDir(filepath.Join(root.Name(), credentialDir))
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("credential staging root has %d remaining entries: %v", len(entries), err)
 	}

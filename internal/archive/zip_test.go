@@ -214,9 +214,27 @@ func (archive *virtualZIP) ReadAt(p []byte, offset int64) (int, error) {
 }
 
 func TestZIP64Framing(t *testing.T) {
-	const payloadLength = 1<<32 + 11
+	const payloadOverhead = uint64(localHeaderSize + len(payloadName) + descriptor32Size)
+	const manifestSpan = uint64(localHeaderSize + len(manifestName) + len("{}") + descriptor32Size)
+	for _, tc := range []struct {
+		name          string
+		payloadLength uint64
+	}{
+		{"directory offset at MaxUint32", max32 - payloadOverhead - manifestSpan},
+		{"local offset at MaxUint32", max32 - payloadOverhead},
+		{"size at MaxUint32", max32},
+		{"size above MaxUint32", max32 + 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkWriterZIP64Framing(t, tc.payloadLength)
+		})
+	}
+}
+
+func checkWriterZIP64Framing(t *testing.T, payloadLength uint64) {
+	t.Helper()
 	const payloadStart = localHeaderSize + len(payloadName)
-	target := &virtualZIP{payloadStart: int64(payloadStart), payloadEnd: int64(payloadStart) + payloadLength}
+	target := &virtualZIP{payloadStart: int64(payloadStart), payloadEnd: int64(payloadStart) + int64(payloadLength)}
 	container := zip.NewWriter(target)
 	writer, err := container.CreateRaw(&zip.FileHeader{
 		Name: payloadName, Method: zip.Store, Flags: descriptorFlag, ReaderVersion: 20,
@@ -226,7 +244,7 @@ func TestZIP64Framing(t *testing.T) {
 		t.Fatal(err)
 	}
 	chunk := make([]byte, 1<<20)
-	for remaining := uint64(payloadLength); remaining > 0; {
+	for remaining := payloadLength; remaining > 0; {
 		size := min(remaining, uint64(len(chunk)))
 		if _, err := writer.Write(chunk[:size]); err != nil {
 			t.Fatal(err)
@@ -245,7 +263,8 @@ func TestZIP64Framing(t *testing.T) {
 	}
 	size := uint64(target.size)
 	entries, err := zipLayout(target, size)
-	if err != nil || entries[0].length != payloadLength || entries[0].dataOffset != uint64(payloadStart) {
+	if err != nil || entries[0].length != payloadLength || entries[0].dataOffset != uint64(payloadStart) ||
+		entries[1].length != 2 {
 		t.Fatalf("zipLayout = %+v, %v", entries, err)
 	}
 	suffix := target.suffix.Bytes()
@@ -256,13 +275,107 @@ func TestZIP64Framing(t *testing.T) {
 		{"invalid ZIP64 EOCD locator offset", len(suffix) - endSize - locator64Size + 8},
 		{"invalid ZIP64 counts", len(suffix) - endSize - locator64Size - end64Size + 24},
 		{"invalid ZIP64 directory offset", len(suffix) - endSize - locator64Size - end64Size + 48},
-		{"wrong ZIP64 descriptor high bytes", 12},
+		{"invalid descriptor size", 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			suffix[tc.offset] ^= 1
 			t.Cleanup(func() { suffix[tc.offset] ^= 1 })
 			if _, err := zipLayout(target, size); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("zipLayout = %v, want invalid archive", err)
+			}
+		})
+	}
+}
+
+func TestZIP64CentralRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		size32, offset32       uint32
+		extra                  []uint64
+		wantLength, wantOffset uint64
+		invalid                bool
+	}{
+		{name: "Go 1.26 large payload", size32: max32, extra: []uint64{max32 + 1, max32 + 1, 0}, wantLength: max32 + 1},
+		{name: "Go 1.27 large payload", size32: max32, extra: []uint64{max32 + 1, max32 + 1}, wantLength: max32 + 1},
+		{name: "Go 1.26 exact size", size32: max32, extra: []uint64{max32, max32, 0}, wantLength: max32},
+		{name: "Go 1.27 exact size", size32: max32, extra: []uint64{max32, max32}, wantLength: max32},
+		{name: "Go 1.26 late manifest", size32: max32, offset32: max32, extra: []uint64{2, 2, max32}, wantLength: 2, wantOffset: max32},
+		{name: "Go 1.27 late manifest", size32: 2, offset32: max32, extra: []uint64{max32}, wantLength: 2, wantOffset: max32},
+		{name: "conflicting offset", size32: max32, extra: []uint64{max32, max32, 1}, invalid: true},
+		{name: "conflicting sizes", size32: max32, extra: []uint64{max32, max32 + 1, 0}, invalid: true},
+		{name: "missing size", size32: max32, extra: []uint64{max32}, invalid: true},
+		{name: "missing offset", size32: max32, offset32: max32, extra: []uint64{max32, max32}, invalid: true},
+		{name: "extra value", size32: max32, extra: []uint64{max32, max32, 0, 0}, invalid: true},
+		{name: "redundant offset on small early entry", size32: max32, extra: []uint64{2, 2, 0}, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := payloadName
+			if tc.offset32 == max32 {
+				name = manifestName
+			}
+			header := make([]byte, centralHeaderSize)
+			binary.LittleEndian.PutUint32(header, centralSignature)
+			binary.LittleEndian.PutUint32(header[20:], tc.size32)
+			binary.LittleEndian.PutUint32(header[24:], tc.size32)
+			binary.LittleEndian.PutUint16(header[28:], uint16(len(name)))
+			extraSize := uint16(zip64ExtraHeader + len(tc.extra)*8)
+			binary.LittleEndian.PutUint16(header[30:], extraSize)
+			binary.LittleEndian.PutUint32(header[42:], tc.offset32)
+			data := append(header, name...)
+			data = binary.LittleEndian.AppendUint16(data, zip64ExtraID)
+			data = binary.LittleEndian.AppendUint16(data, extraSize-zip64ExtraHeader)
+			for _, value := range tc.extra {
+				data = binary.LittleEndian.AppendUint64(data, value)
+			}
+			record, tail, err := centralRecord(data, name)
+			if tc.invalid {
+				if !errors.Is(err, ErrInvalid) {
+					t.Fatalf("centralRecord = %v, want invalid archive", err)
+				}
+			} else if err != nil || len(tail) != 0 || record.length != tc.wantLength || record.localOffset != tc.wantOffset {
+				t.Fatalf("centralRecord = %+v, %d remaining bytes, %v", record, len(tail), err)
+			}
+		})
+	}
+}
+
+func TestZIP64Descriptor(t *testing.T) {
+	const crc = 0x12345678
+	for _, tc := range []struct {
+		name   string
+		length uint64
+		width  int
+		flip   int
+		valid  bool
+	}{
+		{"exact size in Go 1.26", max32, descriptor64Size, -1, true},
+		{"exact size in Go 1.27", max32, descriptor32Size, -1, true},
+		{"small length in wide descriptor", max32 - 1, descriptor64Size, -1, false},
+		{"large length in narrow descriptor", max32 + 1, descriptor32Size, -1, false},
+		{"exact size with bad signature", max32, descriptor32Size, 0, false},
+		{"exact size with bad CRC", max32, descriptor32Size, 4, false},
+		{"exact size with bad compressed length", max32, descriptor64Size, 12, false},
+		{"exact size with bad stored length", max32, descriptor64Size, 20, false},
+		{"exact size with nonstandard width", max32, descriptor64Size - 1, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var data [descriptor64Size]byte
+			binary.LittleEndian.PutUint32(data[:], descriptorMarker)
+			binary.LittleEndian.PutUint32(data[4:], crc)
+			if tc.width == descriptor32Size {
+				binary.LittleEndian.PutUint32(data[8:], uint32(tc.length))
+				binary.LittleEndian.PutUint32(data[12:], uint32(tc.length))
+			} else {
+				binary.LittleEndian.PutUint64(data[8:], tc.length)
+				binary.LittleEndian.PutUint64(data[16:], tc.length)
+			}
+			if tc.flip >= 0 {
+				data[tc.flip] ^= 1
+			}
+			record := zipRecord{zipEntry: zipEntry{length: tc.length, crc: crc}}
+			err := record.readDescriptor(bytes.NewReader(data[:tc.width]), 0, uint64(tc.width))
+			if (tc.valid && err != nil) || (!tc.valid && !errors.Is(err, ErrInvalid)) {
+				t.Fatalf("valid descriptor %v, got %v", tc.valid, err)
 			}
 		})
 	}
