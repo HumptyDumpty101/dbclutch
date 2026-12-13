@@ -263,10 +263,7 @@ func TestStreamChild(t *testing.T) {
 		{"cancellation", context.Canceled},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
-			root, err := os.OpenRoot(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
+			root := openTestCredentialRoot(t)
 			t.Cleanup(func() {
 				if err := root.Close(); err != nil {
 					t.Error(err)

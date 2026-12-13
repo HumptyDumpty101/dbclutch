@@ -148,14 +148,8 @@ func TestProfileLifecycle(t *testing.T) {
 
 func TestMigrateRoleCatalog(t *testing.T) {
 	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "dbclutch")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "profiles.sqlite3")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	path := filepath.Join(t.TempDir(), "dbclutch", "profiles.sqlite3")
+	prepareLegacyCatalogFile(t, path)
 
 	const created = "2026-01-01T00:00:00.000Z"
 	const updated = "2026-02-01T00:00:00.000Z"
@@ -305,6 +299,7 @@ func TestCatalogDSNPreservesWindowsPaths(t *testing.T) {
 		{"drive", `C:\App Data\dbclutch\profiles.sqlite3`, "file:C:%5CApp%20Data%5Cdbclutch%5Cprofiles.sqlite3?mode=rw"},
 		{"UNC", `\\server\share\profiles.sqlite3`, "file:%5C%5Cserver%5Cshare%5Cprofiles.sqlite3?mode=rw"},
 		{"extended path", `\\?\C:\profiles.sqlite3`, "file:%5C%5C%3F%5CC:%5Cprofiles.sqlite3?mode=rw"},
+		{"volume GUID", `\\?\Volume{00000000-0000-0000-0000-000000000000}\profiles.sqlite3`, "file:%5C%5C%3F%5CVolume%7B00000000-0000-0000-0000-000000000000%7D%5Cprofiles.sqlite3?mode=rw"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -356,6 +351,17 @@ func TestCatalogRejectsInsecureUnixPermissions(t *testing.T) {
 				t.Fatalf("rejected catalog directory changed: %v, %v", info, err)
 			}
 		})
+	}
+}
+
+func prepareLegacyCatalogFile(t *testing.T, path string) {
+	t.Helper()
+	_, release, err := prepareCatalog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
 	}
 }
 

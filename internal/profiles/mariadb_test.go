@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -68,9 +67,6 @@ func TestMariaDBFingerprint(t *testing.T) {
 func TestMariaDBCatalogPreservesV5AndReopensNewJournal(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data", "profiles.sqlite3")
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
 	prepareV2Catalog(t, ctx, path)
 	legacy, err := sql.Open("sqlite", catalogDSN(path))
 	if err != nil {

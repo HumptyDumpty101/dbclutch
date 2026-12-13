@@ -197,7 +197,7 @@ func Open(ctx context.Context, store *profiles.Store, dataRoot, bundleRoot strin
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
-	credentials, err := postgres.OpenCredentialStore(root)
+	credentials, err := openCredentials(root)
 	if err != nil {
 		return nil, errors.Join(err, root.Close(), owner.Close())
 	}

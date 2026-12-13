@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 
 	"github.com/google/uuid"
@@ -74,7 +72,8 @@ DROP TABLE legacy_profiles;
 ` + archiveIndexes + mongoDBArchiveIdentityTrigger
 
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	close func() error
 
 	mu     sync.Mutex
 	pinned map[string]struct{}
@@ -86,59 +85,33 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve catalog path: %w", err)
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("create catalog directory: %w", err)
-	}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return nil, errors.New("invalid catalog directory")
-	}
-	// Existing entries can be shared. Refuse insecure Unix modes without
-	// changing permissions. Windows uses per-user AppData ACLs instead.
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("insecure catalog directory permissions")
-	}
-	info, err = os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		file, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if createErr != nil && !errors.Is(createErr, os.ErrExist) {
-			return nil, fmt.Errorf("create catalog file: %w", createErr)
-		}
-		if file != nil {
-			if err := file.Close(); err != nil {
-				return nil, fmt.Errorf("close new catalog file: %w", err)
-			}
-		}
-		info, err = os.Lstat(path)
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("invalid catalog file")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("insecure catalog file permissions")
+	filename, release, err := prepareCatalog(path)
+	if err != nil {
+		return nil, err
 	}
 
 	// The driver applies these to any connection it opens, including a
 	// replacement after cancellation or a driver error.
-	db, err := sql.Open("sqlite", catalogDSN(path)+"&_pragma=busy_timeout(2000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)")
+	dsn := catalogDSN(filename) + "&_pragma=busy_timeout(2000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)" + catalogTempPragma
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open catalog: %w", err)
+		return nil, errors.Join(fmt.Errorf("open catalog: %w", err), release())
 	}
 	// One connection keeps writes and connection-scoped catalog settings consistent.
 	db.SetMaxOpenConns(1)
-	store := &Store{db: db}
+	store := &Store{db: db, close: sync.OnceValue(func() error {
+		return errors.Join(db.Close(), release())
+	})}
 	if err := store.initialize(ctx); err != nil {
-		_ = db.Close() // Initialization already failed; preserve its actionable error.
-		return nil, err
+		return nil, errors.Join(err, store.Close())
 	}
 	return store, nil
 }
 
 func catalogDSN(absolutePath string) string {
 	// The driver parses literal '?' as a query delimiter. Escape the native
-	// path without a URI authority so Windows drive and UNC paths survive
-	// decoding unchanged. mode=rw leaves file creation to OpenFile above.
+	// path without a URI authority so Windows absolute paths survive decoding
+	// unchanged. mode=rw leaves file creation to the storage guard.
 	path := url.URL{Path: absolutePath}
 	return "file:" + path.EscapedPath() + "?mode=rw"
 }
@@ -200,7 +173,7 @@ func (s *Store) initialize(ctx context.Context) error {
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	return s.close()
 }
 
 type profileRow interface {

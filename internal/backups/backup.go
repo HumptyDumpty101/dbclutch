@@ -130,7 +130,7 @@ func (s *Service) reserve(ctx context.Context, profile profiles.Profile, entry p
 }
 
 func (s *Service) write(
-	ctx context.Context, dir *os.Root, entry profiles.ArchiveRecovery, metadata archive.Metadata,
+	ctx context.Context, dir *storageDir, entry profiles.ArchiveRecovery, metadata archive.Metadata,
 	produce func(context.Context, io.Writer) error, op *runningOperation,
 ) (outcome error) {
 	j := s.journal
@@ -149,20 +149,24 @@ func (s *Service) write(
 			outcome = errors.Join(statusError(classify(outcome)), outcome, err)
 		}
 	}()
-	file, err := dir.OpenFile(entry.PartialName, os.O_CREATE|os.O_EXCL|os.O_RDWR, privateFile)
+	file, err := createPartial(dir, entry.PartialName)
 	if errors.Is(err, os.ErrExist) {
 		return statusError(StatusCollision)
 	}
 	if err != nil {
 		return err
 	}
-	err = s.writePartial(ctx, file, &entry, metadata, produce, op)
-	if err = errors.Join(err, file.Close()); err != nil {
+	defer func() {
+		if file != nil {
+			outcome = errors.Join(outcome, file.Close())
+		}
+	}()
+	if err := s.writePartial(ctx, file, &entry, metadata, produce, op); err != nil {
 		return err
 	}
 	// The partial and its containing directory must survive a restart after
 	// staging. Sync from the top down before binding the expected bytes.
-	for _, parent := range []*os.Root{j.root, j.archives, dir} {
+	for _, parent := range []*storageDir{j.root, j.archives, dir} {
 		if err := j.sync(parent); err != nil {
 			return err
 		}
@@ -177,15 +181,16 @@ func (s *Service) write(
 		return statusError(StatusRecovery)
 	}
 	entry.State = profiles.ArchiveStaged
-	// Publication uses the verified file identity and a same-directory
-	// hard link, which cannot overwrite a foreign or previously ready file.
-	candidate := entry
-	candidate.SizeBytes = 0
-	_, matches, err := inspectFile(publish, dir, entry.PartialName, entry.PartialKey, candidate)
-	if err != nil || !matches {
+	err = publishPartial(publish, dir, file, entry)
+	if closeErr := file.Close(); closeErr != nil {
+		file = nil
 		return statusError(StatusRecovery)
 	}
-	if err := dir.Link(entry.PartialName, entry.Basename); err != nil {
+	file = nil
+	if err != nil {
+		if errors.Is(err, errUnsafeFile) {
+			return statusError(StatusRecovery)
+		}
 		code := StatusStorage
 		if errors.Is(err, os.ErrExist) {
 			code = StatusCollision
@@ -232,7 +237,7 @@ func (s *Service) writePartial(
 	return err
 }
 
-func (j *journal) failAndClean(ctx context.Context, dir *os.Root, entry profiles.ArchiveRecovery, code Status) error {
+func (j *journal) failAndClean(ctx context.Context, dir *storageDir, entry profiles.ArchiveRecovery, code Status) error {
 	if err := j.store.FailArchive(ctx, entry.ID, entry.State, string(code)); err != nil {
 		return err
 	}

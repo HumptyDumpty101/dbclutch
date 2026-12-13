@@ -1,0 +1,248 @@
+name: Windows NTFS replay
+
+"on":
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  standard-user:
+    name: Native Windows x64 standard-user NTFS tests
+    if: >-
+      github.repository == 'HumptyDumpty101/dbclutch' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'codex/05-1-windows-private-replay'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Verify the SHA-256 head and checked-out tree
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $format = git rev-parse --show-object-format
+          $head = git rev-parse --verify HEAD
+          $tree = git rev-parse --verify 'HEAD^{tree}'
+          $indexTree = git write-tree
+          $changes = git status --porcelain=v1 --untracked-files=all
+          if ($format -cne 'sha256' -or $env:HEAD_SHA -cnotmatch '^[0-9a-f]{64}$' -or
+              $head -cne $env:HEAD_SHA -or $tree -cnotmatch '^[0-9a-f]{64}$' -or
+              $indexTree -cne $tree -or $changes) {
+            throw 'Expected the exact pull request head and a clean SHA-256 checkout.'
+          }
+          # Compare this tree ID with the locally reviewed candidate in the phase receipt.
+          Write-Host "Git $format head=$head tree=$tree"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build and run internal tests with a disposable standard account
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOFLAGS: -mod=readonly
+          GOTOOLCHAIN: local
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $platform = [Runtime.InteropServices.RuntimeInformation]
+          $version = [Environment]::OSVersion.Version
+          $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          $goPlatform = (go env GOOS GOARCH) -join '/'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or
+              $platform::OSArchitecture -ne 'X64' -or $platform::ProcessArchitecture -ne 'X64' -or
+              $version.Build -ne 26100 -or $windows.InstallationType -notlike 'Server*' -or
+              $goPlatform -ne 'windows/amd64') {
+            throw 'Expected native Windows Server 2025 x64 and its native Go toolchain.'
+          }
+          Write-Host "Runner image $env:ImageOS $env:ImageVersion, $($windows.ProductName) x64 build $($version.Build).$($windows.UBR)"
+          go version
+
+          # Use the system volume because the runner workspace can live on ReFS.
+          $systemDrive = [IO.DriveInfo]::new($env:SystemDrive)
+          if ($systemDrive.DriveType -ne 'Fixed' -or $systemDrive.DriveFormat -ne 'NTFS') {
+            throw 'Expected a fixed NTFS system volume.'
+          }
+          $fixture = 'dbclutch' + [Guid]::NewGuid().ToString('N').Substring(0, 11)
+          $staging = Join-Path $systemDrive.RootDirectory.FullName $fixture
+          $stagingCreated = $false
+          $account = $null
+          $password = [Security.SecureString]::new()
+          try {
+            # Keep the unique local logon password in memory only.
+            $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@'
+            $random = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+            foreach ($character in 'T1!a'.ToCharArray()) { $password.AppendChar($character) }
+            foreach ($byte in $random) { $password.AppendChar($alphabet[$byte -band 63]) }
+            [Array]::Clear($random, 0, $random.Length)
+            $password.MakeReadOnly()
+            $account = New-LocalUser -Name $fixture -Password $password -UserMayNotChangePassword
+            $users = 'S-1-5-32-545'
+            if (!(Get-LocalGroupMember -SID $users | Where-Object SID -EQ $account.SID)) {
+              Add-LocalGroupMember -SID $users -Member $account
+            }
+
+            $null = New-Item -ItemType Directory -Path $staging
+            $stagingCreated = $true
+            $acl = Get-Acl -LiteralPath $staging
+            $acl.SetAccessRuleProtection($true, $false)
+            $runner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+            $access = [Security.AccessControl.FileSystemAccessRule]
+            foreach ($sid in @($runner, $system)) {
+              $acl.SetAccessRule($access::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+            }
+            $acl.SetAccessRule($access::new($account.SID, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+            Set-Acl -LiteralPath $staging -AclObject $acl
+            go test -c -o $staging ./internal/...
+
+            $script = Join-Path $staging 'run-tests.ps1'
+            @'
+          param([string]$ExpectedSid)
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $whoami = Join-Path ([Environment]::SystemDirectory) 'whoami.exe'
+          $groups = & $whoami /groups /fo csv /nh | ConvertFrom-Csv -Header Name,Type,Sid,Attributes
+          # whoami includes deny-only groups, so a filtered administrator token also fails.
+          if ($identity.User.Value -ne $ExpectedSid -or 'S-1-5-32-544' -in $groups.Sid -or
+              'S-1-16-8192' -notin $groups.Sid) {
+            throw 'Expected the fixture account with a standard medium-integrity token.'
+          }
+
+          $userProfile = [Environment]::GetFolderPath('UserProfile')
+          $localData = [Environment]::GetFolderPath('LocalApplicationData')
+          if (!$userProfile -or !$localData.StartsWith($userProfile + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Expected a loaded local profile for the fixture account.'
+          }
+          # Refuse mount points and other reparse ancestors so the drive check applies to the fixtures.
+          for ($directory = Get-Item -LiteralPath $localData -Force; $null -ne $directory; $directory = $directory.Parent) {
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              throw 'The fixture profile must have no reparse ancestors.'
+            }
+          }
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($localData))
+          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS' -or
+              $drive.Name -ne [IO.Path]::GetPathRoot($PSScriptRoot)) {
+            throw 'Expected fixture data and test executables on the fixed NTFS system volume.'
+          }
+          Write-Host "Verified standard-user token and $($drive.DriveType) $($drive.DriveFormat) on $($drive.Name)"
+          $temp = Join-Path $localData 'dbclutch-ntfs-tests'
+          $null = New-Item -ItemType Directory -Path $temp
+          $env:TEMP = $temp
+          $env:TMP = $temp
+          try {
+            $required = @{
+              'backups.test.exe' = @(
+                'TestBackupServicePublishesAndLists', 'TestBackupServiceFailurePreservesExistingFiles',
+                'TestBackupServiceCancellationAndExclusiveOwner', 'TestJournalRecoveryAfterProcessExit',
+                'TestCredentialRecoveryAfterProcessExit', 'TestWindowsBackupStorageBoundary',
+                'TestWindowsRestoreReplay', 'TestWindowsRestoreSpoolHandle', 'TestWindowsRecoverArchiveLinks',
+                'TestWindowsRestoreSpoolCleanupAfterExpiry', 'TestWindowsRestoreSpoolCleanupAfterProcessExit'
+              )
+              'postgres.test.exe' = @('TestWindowsPrivateFSCredentialStore')
+              'privatefs.test.exe' = @('TestWindowsPrivateFSProtectedCreation', 'TestWindowsPrivateFSExclusiveReplay')
+              'profiles.test.exe' = @(
+                'TestWindowsCatalogOwner', 'TestWindowsCatalogSQLiteJournalInheritsPrivacy', 'TestWindowsCatalogSQLiteTempStorage',
+                'TestWindowsCatalogRefusesUntrustedEntries', 'TestWindowsCatalogRefusesDirectoryJunction'
+              )
+            }
+            $binaries = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.test.exe' -File)
+            foreach ($name in $required.Keys) {
+              if ($name -notin $binaries.Name) { throw "Missing test binary $name" }
+            }
+            # Pass dotted Go flags as strings so PowerShell keeps each flag intact.
+            $testArguments = @('-test.v', '-test.count=1', '-test.timeout=2m')
+            $failures = [Collections.Generic.List[string]]::new()
+            foreach ($binary in $binaries) {
+              $PSNativeCommandUseErrorActionPreference = $false
+              $output = & $binary.FullName @testArguments 2>&1
+              $status = $LASTEXITCODE
+              $PSNativeCommandUseErrorActionPreference = $true
+              $output | ForEach-Object { Write-Host $_ }
+              Write-Host "$($binary.Name) exit=$status"
+              if ($status -ne 0 -or 'PASS' -cnotin $output) { $failures.Add("$($binary.Name) failed") }
+              foreach ($test in $required[$binary.Name]) {
+                $pattern = [regex]::Escape($test)
+                if (!(($output -cmatch "^--- PASS: $pattern \(") -and
+                      -not ($output -cmatch "^\s*--- SKIP: ${pattern}(?:[ /]|$)"))) {
+                  $failures.Add("Required test $test did not pass without skips")
+                }
+              }
+            }
+            if ($failures.Count -gt 0) { throw ($failures -join "`n") }
+          } finally {
+            Remove-Item -LiteralPath $temp -Recurse -Force
+          }
+          '@ | Set-Content -LiteralPath $script -Encoding utf8
+
+            # Leave Environment unset so CreateProcessWithLogonW builds it from the child profile.
+            $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+            $info.UseShellExecute = $false
+            $info.UserName = $account.Name
+            $info.Domain = $env:COMPUTERNAME
+            $info.Password = $password
+            $info.LoadUserProfile = $true
+            $info.WorkingDirectory = $staging
+            $info.RedirectStandardInput = $true
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            foreach ($argument in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $script, $account.SID.Value)) {
+              $info.ArgumentList.Add($argument)
+            }
+            $child = [Diagnostics.Process]::Start($info)
+            try {
+              $child.StandardInput.Close()
+              $stdout = $child.StandardOutput.ReadToEndAsync()
+              $stderr = $child.StandardError.ReadToEndAsync()
+              if (!$child.WaitForExit(720000)) {
+                $child.Kill($true)
+                $child.WaitForExit()
+                throw 'The standard-user test process timed out.'
+              }
+              $outputWindow = [TimeSpan]::FromSeconds(10)
+              $logs = @($stdout.WaitAsync($outputWindow).GetAwaiter().GetResult(),
+                        $stderr.WaitAsync($outputWindow).GetAwaiter().GetResult())
+              foreach ($line in ($logs -split '[\r\n]+')) {
+                if ($line) { Write-Host "fixture | $line" }
+              }
+              Write-Host "Standard-user test process exit=$($child.ExitCode)"
+              if ($child.ExitCode -ne 0) { throw 'Native standard-user NTFS validation failed.' }
+            } finally {
+              $child.Dispose()
+            }
+          } finally {
+            $password.Dispose()
+            try {
+              if ($account) {
+                try {
+                  $filter = "SID = '$($account.SID.Value)'"
+                  $fixtureProfile = Get-CimInstance -ClassName Win32_UserProfile -Filter $filter
+                  if ($fixtureProfile) {
+                    Remove-CimInstance -InputObject $fixtureProfile
+                    if (Get-CimInstance -ClassName Win32_UserProfile -Filter $filter) {
+                      throw 'Fixture user profile cleanup failed.'
+                    }
+                  }
+                } finally {
+                  Remove-LocalUser -SID $account.SID
+                }
+              }
+            } finally {
+              if ($stagingCreated) { Remove-Item -LiteralPath $staging -Recurse -Force }
+            }
+            Write-Host 'Removed fixture account, profile and staging directory.'
+          }
