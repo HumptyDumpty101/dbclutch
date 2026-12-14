@@ -159,9 +159,5 @@ func (backup *Backup) dump(check, ctx context.Context, conn *session, tool strin
 		return err
 	}
 	cmd := nativeCommand(ctx, tool, paths, dumpArgs(fresh.identity.Database))
-	cmd.Stdout = dst
-	if err := cmd.Run(); err != nil {
-		return safeError(ctx, err, ErrDump)
-	}
-	return ctx.Err()
+	return runDump(ctx, cmd, dst)
 }

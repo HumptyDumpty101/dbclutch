@@ -3,12 +3,14 @@ package mongodb
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/url"
 	"os/exec"
 	"strconv"
 	"time"
 
+	"github.com/HumptyDumpty101/dbclutch/internal/nativechild"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 )
@@ -48,6 +50,13 @@ func nativeCommand(ctx context.Context, executable string, paths postgres.MongoD
 	// The tools may include server text, object names or connection details in
 	// diagnostics. Keep stderr discarded and set stdout only for dump data.
 	return command
+}
+
+func runDump(ctx context.Context, command *exec.Cmd, dst io.Writer) error {
+	if err := nativechild.Run(ctx, command, dst); err != nil {
+		return safeError(ctx, err, ErrDump)
+	}
+	return ctx.Err()
 }
 
 func dumpArgs(database string) []string {

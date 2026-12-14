@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HumptyDumpty101/dbclutch/internal/nativechild"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 )
@@ -45,6 +47,13 @@ type controlFrame struct {
 	column int
 	result chan bool
 	done   bool
+}
+
+func runDump(ctx context.Context, command *exec.Cmd, dst io.Writer) error {
+	if err := nativechild.Run(ctx, command, dst); err != nil {
+		return safeError(ctx, err, ErrDump)
+	}
+	return ctx.Err()
 }
 
 func newControlFrame(grants restoreGrants, nonce string) *controlFrame {

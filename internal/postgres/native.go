@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HumptyDumpty101/dbclutch/internal/nativechild"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 )
 
@@ -126,13 +127,18 @@ func dumpEnv(dir string, endpoint profiles.Endpoint, address string) []string {
 func streamChild(ctx context.Context, command *exec.Cmd, dst io.Writer) error {
 	command.WaitDelay = reapDelay
 	configureChild(command)
+	child, err := nativechild.Prepare(command)
+	if err != nil {
+		return ErrDump
+	}
+	defer child.Close()
 	// Nil stdin and stderr connect to the null device. Never pass raw tool
 	// diagnostics, which can include connection details or restored content.
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return ErrDump
 	}
-	if err := command.Start(); err != nil {
+	if err := child.Start(ctx); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -146,9 +152,12 @@ func streamChild(ctx context.Context, command *exec.Cmd, dst io.Writer) error {
 	defer stop()
 	_, copyErr := io.Copy(dst, stdout)
 	if copyErr != nil {
-		_ = command.Cancel() // Reap below even if the child has already exited.
+		// A stop can race with root exit. The copy failure already makes the
+		// dump fail, so the stop request is best effort and the exact-root
+		// wait still runs below.
+		_ = child.Cancel()
 	}
-	waitErr := command.Wait()
+	waitErr := child.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
