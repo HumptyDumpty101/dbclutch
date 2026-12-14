@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+
+	"github.com/HumptyDumpty101/dbclutch/internal/nativechild"
 )
 
 type RestoreOutcome int
@@ -101,13 +103,18 @@ func restoreArgs(database string) []string {
 func runRestore(ctx context.Context, command *exec.Cmd, payload io.Reader, size int64) (bool, error) {
 	command.WaitDelay = reapDelay
 	configureChild(command)
+	child, err := nativechild.Prepare(command)
+	if err != nil {
+		return false, ErrRestoreNative
+	}
+	defer child.Close()
 	// Nil stdout and stderr discard native diagnostics that can contain
 	// archive content or connection details.
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return false, ErrRestoreNative
 	}
-	if err := command.Start(); err != nil {
+	if err := child.Start(ctx); err != nil {
 		_ = stdin.Close() // Starting failed, so no bytes or result depend on the pipe.
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -122,9 +129,12 @@ func runRestore(ctx context.Context, command *exec.Cmd, payload io.Reader, size 
 	copyErr := copyRestoreInput(stdin, payload, size)
 	closeErr := stdin.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = command.Cancel() // Always wait below, even if the child already exited.
+		// The stop request is best effort because the replay failure already
+		// determines the result unless the context was canceled. The wait
+		// below still reaps the exact root.
+		_ = child.Cancel()
 	}
-	waitErr := command.Wait()
+	waitErr := child.Wait()
 	switch {
 	case copyErr == nil && closeErr == nil && waitErr == nil:
 		return true, nil

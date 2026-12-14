@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
+	"github.com/HumptyDumpty101/dbclutch/internal/nativechild"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 	"github.com/HumptyDumpty101/dbclutch/internal/tooling"
@@ -224,11 +225,16 @@ func runRestore(ctx context.Context, cancel context.CancelFunc, command *exec.Cm
 	query := quoteGrantIdentifiers + ";\n" + showRestoreGrants + ";\nSELECT IF(" + target.state.gate(true) + "," + sqlHex(want) + ",'refused');\n"
 	frame := newControlFrame(target.grants, want)
 	command.Stdout = frame
+	child, err := nativechild.Prepare(command)
+	if err != nil {
+		return RestoreNotStarted, safeError(ctx, err, ErrRestoreNative)
+	}
+	defer child.Close()
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return RestoreNotStarted, ErrRestoreNative
 	}
-	if err := command.Start(); err != nil {
+	if err := child.Start(ctx); err != nil {
 		_ = stdin.Close() // No archive bytes were delivered after a failed start.
 		return RestoreNotStarted, safeError(ctx, err, ErrRestoreNative)
 	}
@@ -237,7 +243,7 @@ func runRestore(ctx context.Context, cancel context.CancelFunc, command *exec.Cm
 	exited := make(chan struct{})
 	group.Go(func() error {
 		defer close(exited)
-		return command.Wait()
+		return child.Wait()
 	})
 	timer := time.AfterFunc(checkTimeout, cancel)
 	_, checkErr := io.WriteString(stdin, query)

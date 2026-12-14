@@ -14,7 +14,8 @@ jobs:
     if: >-
       github.repository == 'HumptyDumpty101/dbclutch' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'codex/05-1-windows-private-replay'
+      (github.event.pull_request.head.ref == 'codex/05-1-windows-private-replay' ||
+       github.event.pull_request.head.ref == 'codex/05-2-native-tools-containment')
     runs-on: windows-2025
     timeout-minutes: 25
     env:
@@ -153,7 +154,11 @@ jobs:
                 'TestWindowsRestoreReplay', 'TestWindowsRestoreSpoolHandle', 'TestWindowsRecoverArchiveLinks',
                 'TestWindowsRestoreSpoolCleanupAfterExpiry', 'TestWindowsRestoreSpoolCleanupAfterProcessExit'
               )
-              'postgres.test.exe' = @('TestWindowsPrivateFSCredentialStore')
+              'mariadb.test.exe' = @('TestWindowsMariaDBContainment')
+              'mongodb.test.exe' = @('TestWindowsMongoDBContainment')
+              'mysql.test.exe' = @('TestWindowsOracleMySQLContainment')
+              'nativechild.test.exe' = @('TestWindowsChildFailsClosed', 'TestWindowsChildCreationControl')
+              'postgres.test.exe' = @('TestWindowsPrivateFSCredentialStore', 'TestWindowsPostgreSQLContainment')
               'privatefs.test.exe' = @('TestWindowsPrivateFSProtectedCreation', 'TestWindowsPrivateFSExclusiveReplay')
               'profiles.test.exe' = @(
                 'TestWindowsCatalogOwner', 'TestWindowsCatalogSQLiteJournalInheritsPrivacy', 'TestWindowsCatalogSQLiteTempStorage',

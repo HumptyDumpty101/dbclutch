@@ -151,13 +151,7 @@ func (backup *Backup) Produce(ctx context.Context, dst io.Writer) error {
 			return nil
 		}
 		command := nativeCommand(ctx, tool, paths, backup.endpoint, fresh.leafFingerprint, flags)
-		command.Stdout = dst
-		// Native diagnostics can include object names, SQL or connection details.
-		if err := command.Run(); err != nil {
-			nativeErr = safeError(ctx, err, ErrDump)
-		} else {
-			nativeErr = ctx.Err()
-		}
+		nativeErr = runDump(ctx, command, dst)
 		return nil
 	})
 	if cleanupErr != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/HumptyDumpty101/dbclutch/internal/archive"
+	"github.com/HumptyDumpty101/dbclutch/internal/nativechild"
 	"github.com/HumptyDumpty101/dbclutch/internal/postgres"
 	"github.com/HumptyDumpty101/dbclutch/internal/profiles"
 	"github.com/HumptyDumpty101/dbclutch/internal/tooling"
@@ -182,11 +183,16 @@ func Restore(ctx context.Context, bundleRoot string, credentials *postgres.Crede
 }
 
 func runRestore(ctx context.Context, command *exec.Cmd, payload io.Reader, size int64) (RestoreOutcome, error) {
+	child, err := nativechild.Prepare(command)
+	if err != nil {
+		return RestoreNotStarted, safeError(ctx, err, ErrRestoreNative)
+	}
+	defer child.Close()
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return RestoreNotStarted, ErrRestoreNative
 	}
-	if err := command.Start(); err != nil {
+	if err := child.Start(ctx); err != nil {
 		_ = stdin.Close()
 		return RestoreNotStarted, safeError(ctx, err, ErrRestoreNative)
 	}
@@ -194,11 +200,13 @@ func runRestore(ctx context.Context, command *exec.Cmd, payload io.Reader, size 
 	copyErr := copyVerified(stdin, payload, size)
 	closeErr := stdin.Close()
 	if copyErr != nil || closeErr != nil {
-		// Stop native work as soon as replay fails instead of letting it
-		// continue against a truncated stream.
-		_ = command.Process.Kill()
+		// Stop native work promptly on a truncated or failed replay. This
+		// stop request is best effort because the replay failure already
+		// determines the result unless the context was canceled. The wait
+		// below still reaps the exact root.
+		_ = child.Cancel()
 	}
-	waitErr := command.Wait()
+	waitErr := child.Wait()
 	switch {
 	case ctx.Err() != nil:
 		return RestorePossiblePartial, ctx.Err()
